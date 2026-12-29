@@ -88,6 +88,9 @@ func Start(bin, workflow string, ws *agent.Workspace, cfg config.Config, port in
 		return nil, fmt.Errorf("start kdeps: %w", err)
 	}
 	s.cmd = cmd
+	running.Lock()
+	running.servers[s] = struct{}{}
+	running.Unlock()
 	go s.read(out)
 	go func() {
 		_ = cmd.Wait()
@@ -275,12 +278,35 @@ func (s *Server) Ready(ctx context.Context) error {
 
 // Stop ends kdeps and the processes that it started.
 func (s *Server) Stop() {
+	running.Lock()
+	delete(running.servers, s)
+	running.Unlock()
 	terminate(s.cmd)
 	select {
 	case <-s.done:
 	case <-time.After(3 * time.Second):
 		kill(s.cmd)
 		<-s.done
+	}
+}
+
+// running are the started servers that nothing stopped yet.
+var running = struct {
+	sync.Mutex
+	servers map[*Server]struct{}
+}{servers: map[*Server]struct{}{}}
+
+// StopAll stops every kdeps that loop started. loop calls it when a signal
+// ends it, so that no kdeps stays behind.
+func StopAll() {
+	running.Lock()
+	var servers []*Server
+	for s := range running.servers {
+		servers = append(servers, s)
+	}
+	running.Unlock()
+	for _, s := range servers {
+		s.Stop()
 	}
 }
 

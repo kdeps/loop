@@ -33,9 +33,6 @@ func TestMistakesAreNamed(t *testing.T) {
 	if code, _, errs := runLoop(t, "--mode", "yolo", "hi"); code != 1 || !strings.Contains(errs, "read-only") {
 		t.Errorf("bad mode: %d %q", code, errs)
 	}
-	if code, _, errs := runLoop(t, "window", "--mode", "ask", "--no-open"); code != 1 || !strings.Contains(errs, "terminal") {
-		t.Errorf("window with ask: %d %q", code, errs)
-	}
 	if code, _, errs := runLoop(t, "--dir", "/no/such/folder", "--kdeps", os.Args[0], "hi"); code != 1 || !strings.Contains(errs, "/no/such/folder") {
 		t.Errorf("missing folder: %d %q", code, errs)
 	}

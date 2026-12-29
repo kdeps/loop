@@ -3,11 +3,13 @@ package window
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kdeps/loop/internal/agent"
 	"github.com/kdeps/loop/internal/config"
@@ -214,5 +216,66 @@ func TestRecentFolders(t *testing.T) {
 	rememberFolder(home, "/a")
 	if got := strings.Join(recentFolders(home), ","); got != "/a,/b" {
 		t.Errorf("got %s", got)
+	}
+}
+
+// fakeAsker stands in for the approvals of kdeps.
+type fakeAsker struct {
+	asks    chan engine.Approval
+	answers chan string
+}
+
+func (f *fakeAsker) Approvals() (<-chan engine.Approval, func()) { return f.asks, func() {} }
+func (f *fakeAsker) Question(context.Context, string) string     { return "Run write_file path=new.txt?" }
+func (f *fakeAsker) Answer(_ context.Context, id string, allow bool) error {
+	f.answers <- fmt.Sprintf("%s=%v", id, allow)
+	return nil
+}
+
+func TestChatAsksBeforeAToolCall(t *testing.T) {
+	asker := &fakeAsker{asks: make(chan engine.Approval, 1), answers: make(chan string, 1)}
+	asker.asks <- engine.Approval{ID: "apt-1", Tool: "write_file"}
+	answered := make(chan string, 1)
+	kdeps := fakeKdeps(t, func(w http.ResponseWriter, _ *http.Request) {
+		// kdeps answers only after the user allowed or refused the call.
+		answer := <-asker.answers
+		answered <- answer
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: done\ndata: {\"success\":true,\"data\":{\"message\":{\"content\":\"Done.\"}}}\n\n")
+	})
+	app, page := testApp(t, kdeps)
+	app.asker = asker
+
+	if status, _ := call(t, "POST", page.URL+"/api/approve", "secret", `{"id":"apt-1","allow":true}`); status != http.StatusNotFound {
+		t.Errorf("an answer before the question: want 404, got %d", status)
+	}
+	go func() {
+		for range 200 {
+			app.mu.Lock()
+			_, waits := app.waiting["apt-1"]
+			app.mu.Unlock()
+			if waits {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if status, body := call(t, "POST", page.URL+"/api/approve", "secret", `{"id":"apt-1","allow":true}`); status != http.StatusOK {
+			t.Errorf("approve: %d %s", status, body)
+		}
+	}()
+	_, body := call(t, "POST", page.URL+"/api/chat", "secret", `{"message":"write it"}`)
+	want := "event: approval\ndata: {\"id\":\"apt-1\",\"question\":\"Run write_file path=new.txt?\",\"tool\":\"write_file\"}\n\n"
+	if !strings.HasPrefix(body, want) || !strings.Contains(body, "event: done") {
+		t.Errorf("stream:\n%s", body)
+	}
+	if got := <-answered; got != "apt-1=true" {
+		t.Errorf("kdeps got %q", got)
+	}
+	// One answer for one question.
+	if status, _ := call(t, "POST", page.URL+"/api/approve", "secret", `{"id":"apt-1","allow":true}`); status != http.StatusNotFound {
+		t.Errorf("a second answer: want 404, got %d", status)
+	}
+	if status, _ := call(t, "POST", page.URL+"/api/approve", "", `{"id":"apt-1","allow":true}`); status == http.StatusOK {
+		t.Error("an answer without the token passed")
 	}
 }

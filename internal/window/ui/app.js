@@ -100,6 +100,43 @@ function addTurn(message) {
       tools.append(item);
       scroll();
     },
+    // approval asks before a tool call, and gives the answer to loop.
+    approval(ask) {
+      const card = document.createElement('div');
+      card.className = 'approval';
+      const question = document.createElement('p');
+      question.textContent = ask.question;
+      const allow = document.createElement('button');
+      allow.className = 'primary';
+      allow.textContent = 'Allow';
+      const refuse = document.createElement('button');
+      refuse.textContent = 'Refuse';
+      const answerWith = async (yes) => {
+        allow.disabled = refuse.disabled = true;
+        try {
+          await api('/api/approve', { id: ask.id, allow: yes });
+          card.replaceChildren(question, yes ? 'Allowed.' : 'Refused.');
+          card.classList.add('answered');
+        } catch (error) {
+          card.replaceChildren(question, error.message);
+          card.classList.add('answered', 'error');
+        }
+      };
+      allow.addEventListener('click', () => answerWith(true));
+      refuse.addEventListener('click', () => answerWith(false));
+      card.append(question, allow, refuse);
+      turn.insertBefore(card, answer);
+      scroll();
+      refuse.focus();
+    },
+    // closeApprovals marks what the user did not answer before the end.
+    closeApprovals() {
+      for (const card of turn.querySelectorAll('.approval:not(.answered)')) {
+        card.querySelectorAll('button').forEach((button) => button.remove());
+        card.append('Not answered.');
+        card.classList.add('answered');
+      }
+    },
     working() {
       const waiting = document.createElement('p');
       waiting.className = 'working';
@@ -169,6 +206,7 @@ async function send(message) {
         if (name === 'text') { preview += data.text; view.text(preview); }
         else if (name === 'restart') { preview = ''; view.working(); }
         else if (name === 'tool') view.tool(data);
+        else if (name === 'approval') view.approval(data);
         else if (name === 'done') { view.text(data.text || '(The agent gave no text.)'); finished = true; }
         else if (name === 'error') { view.note(data.message, true); finished = true; }
       }
@@ -178,6 +216,7 @@ async function send(message) {
     if (error.name === 'AbortError') view.note('Stopped.');
     else view.note(error.message, true);
   } finally {
+    view.closeApprovals();
     running = null;
     setBusy(false);
     input.focus();

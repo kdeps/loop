@@ -97,7 +97,7 @@ While the agent works, one line shows the time and the last words that the model
 
 loop keeps one conversation for each folder. The next `loop` in the same folder continues it, in the terminal and in the window. `loop --new` starts another one, and `loop --resume` lets you pick an earlier one.
 
-With `--mode ask` or `/permission ask`, loop asks before each call that changes something: `Run write_file path=new.txt? [y/N]`. Only `y` allows it.
+With `--mode ask` or `/permission ask`, loop asks before each call that changes something: `Run write_file path=new.txt? [y/N]`. Only `y` allows it. The window shows the same question with the buttons Allow and Refuse.
 
 `loop --plain` uses the prompt of kdeps in place of this one.
 
@@ -151,7 +151,7 @@ Keys of cloud providers go in the settings of kdeps (`kdeps config`), not in loo
 | `--mode` | The agent can |
 |---|---|
 | `read-only` | Read and search files |
-| `ask` | Do everything, and ask you before each call that changes something (terminal only, not the window) |
+| `ask` | Do everything, and ask you before each call that changes something |
 | `workspace-write` (default) | Read and write files in the folder, and run commands |
 | `full` | Call every tool of kdeps without asking |
 
