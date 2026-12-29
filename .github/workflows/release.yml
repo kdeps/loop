@@ -18,6 +18,8 @@ jobs:
           go-version-file: go.mod
       - name: Test
         run: go test ./...
+      - name: Check the install script
+        run: sh -n install.sh
       - name: Build
         env:
           VERSION: ${{ github.ref_name }}
@@ -26,11 +28,13 @@ jobs:
           set -euo pipefail
           flags="-s -w -X main.version=${VERSION}"
           mkdir -p dist
+          # The file names have no version, so that the install scripts can
+          # take them from releases/latest/download.
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os="${target%/*}"; arch="${target#*/}"
             stage="stage/${os}_${arch}"
             GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop" .
-            tar -C "$stage" -czf "dist/loop_${VERSION}_${os}_${arch}.tar.gz" loop
+            tar -C "$stage" -czf "dist/loop_${os}_${arch}.tar.gz" loop
           done
           # loop.exe is the command line program. loop-window.exe is the same
           # program with no console: a double click opens the window.
@@ -38,7 +42,7 @@ jobs:
             stage="stage/windows_${arch}"
             GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop.exe" .
             GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags -H=windowsgui" -o "$stage/loop-window.exe" .
-            (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/loop_${VERSION}_windows_${arch}.zip" loop.exe loop-window.exe)
+            (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/loop_windows_${arch}.zip" loop.exe loop-window.exe)
           done
           (cd dist && sha256sum * > checksums.txt)
       - name: Publish
