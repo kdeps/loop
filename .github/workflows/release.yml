@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          flags="-s -w -X main.version=${VERSION}"
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            stage="stage/${os}_${arch}"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop" .
+            tar -C "$stage" -czf "dist/loop_${VERSION}_${os}_${arch}.tar.gz" loop
+          done
+          # loop.exe is the command line program. loop-window.exe is the same
+          # program with no console: a double click opens the window.
+          for arch in amd64 arm64; do
+            stage="stage/windows_${arch}"
+            GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop.exe" .
+            GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags -H=windowsgui" -o "$stage/loop-window.exe" .
+            (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/loop_${VERSION}_windows_${arch}.zip" loop.exe loop-window.exe)
+          done
+          (cd dist && sha256sum * > checksums.txt)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes

@@ -1,0 +1,17 @@
+# Written by loop on each start. Do not edit: change ~/.config/loop/config.yaml or the flags of loop.
+apiVersion: kdeps.io/v1
+kind: Workflow
+
+metadata:
+  name: {{ .Name }}
+  description: {{ printf "loop, a coding agent for %s" .Workspace | yaml }}
+  version: "1.0.0"
+  targetActionId: agent
+
+deploy:
+  input:
+    sources: [interactive]
+
+repl:
+  prompt: "loop> "
+  sessionId: {{ .Session | yaml }}

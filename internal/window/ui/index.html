@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loop</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">loop</div>
+  <button id="folder" class="folder" title="Change the folder">&nbsp;</button>
+  <div class="meta" id="meta"></div>
+  <button id="new" title="Start a new conversation">New chat</button>
+</header>
+
+<main id="log" aria-live="polite"></main>
+
+<div id="status" class="status" hidden></div>
+
+<form id="composer">
+  <textarea id="input" rows="1" placeholder="Ask loop to read, change or run something in this folder" autofocus></textarea>
+  <button id="send" type="submit">Send</button>
+  <button id="stop" type="button" hidden>Stop</button>
+</form>
+
+<dialog id="folders">
+  <form method="dialog" id="folderForm">
+    <h2>Folder</h2>
+    <p>loop works on the files of one folder.</p>
+    <div class="row">
+      <input id="dir" type="text" spellcheck="false" placeholder="Full path of a folder">
+      <button id="browse" type="button" hidden>Browse</button>
+    </div>
+    <ul id="recent"></ul>
+    <p id="folderError" class="error" hidden></p>
+    <div class="row end">
+      <button type="button" id="cancelFolder">Cancel</button>
+      <button type="submit" class="primary">Open</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
