@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,12 +40,18 @@ type fakeAgent struct {
 	stopped int
 	answer  func(message string) engine.Event
 	tools   chan engine.Tool
+	asks    chan engine.Approval
+	answers []string
+	release chan struct{} // when set, Ask waits for an answer first
 }
 
 func (f *fakeAgent) Ask(_ context.Context, session, message string, files []string, events chan<- engine.Event) {
 	f.asked = append(f.asked, message)
 	f.files = append(f.files, files...)
 	f.session = append(f.session, session)
+	if f.release != nil {
+		<-f.release
+	}
 	events <- engine.Event{Name: "text", Text: "pre"}
 	if f.answer != nil {
 		events <- f.answer(message)
@@ -53,8 +60,17 @@ func (f *fakeAgent) Ask(_ context.Context, session, message string, files []stri
 	}
 	close(events)
 }
-func (f *fakeAgent) Tools() (<-chan engine.Tool, func()) { return f.tools, func() {} }
-func (f *fakeAgent) Stop()                               { f.stopped++ }
+func (f *fakeAgent) Tools() (<-chan engine.Tool, func())         { return f.tools, func() {} }
+func (f *fakeAgent) Approvals() (<-chan engine.Approval, func()) { return f.asks, func() {} }
+func (f *fakeAgent) Question(context.Context, string) string     { return "Run write_file path=new.txt?" }
+func (f *fakeAgent) Answer(_ context.Context, id string, allow bool) error {
+	f.answers = append(f.answers, fmt.Sprintf("%s=%v", id, allow))
+	if f.release != nil {
+		f.release <- struct{}{}
+	}
+	return nil
+}
+func (f *fakeAgent) Stop() { f.stopped++ }
 
 type chat struct {
 	agent   *fakeAgent
@@ -183,7 +199,7 @@ func TestModelRestartsKdepsAndKeepsTheOldOneOnFailure(t *testing.T) {
 }
 
 func TestPermissionIsSaved(t *testing.T) {
-	c := newChat(t, "/permission", "/permission read-only", "/permission ask", "/permission yolo")
+	c := newChat(t, "/permission", "/permission read-only", "/permission yolo")
 	out := c.run(t)
 	if len(c.started) != 2 || c.started[1].Mode != config.ModeReadOnly {
 		t.Errorf("starts: %+v", c.started)
@@ -191,7 +207,7 @@ func TestPermissionIsSaved(t *testing.T) {
 	if cfg, _ := config.Load(c.opts.Home); cfg.Mode != config.ModeReadOnly {
 		t.Errorf("the permission must be saved, got %q", cfg.Mode)
 	}
-	for _, want := range []string{"Permission: workspace-write", "--mode ask", `mode "yolo"`} {
+	for _, want := range []string{"Permission: workspace-write", `mode "yolo"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
@@ -346,5 +362,21 @@ func TestMemory(t *testing.T) {
 	empty.opts.NotesDir = t.TempDir()
 	if out := empty.run(t); !strings.Contains(out, "remembers nothing") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestAToolCallThatWaitsAsksTheUser(t *testing.T) {
+	for answer, want := range map[string]string{"y": "apt-1=true", "": "apt-1=false", "maybe": "apt-1=false"} {
+		c := newChat(t, "write it", answer)
+		c.agent.asks = make(chan engine.Approval, 1)
+		c.agent.release = make(chan struct{}, 1)
+		c.agent.asks <- engine.Approval{ID: "apt-1", Tool: "write_file"}
+		out := c.run(t)
+		if len(c.agent.answers) != 1 || c.agent.answers[0] != want {
+			t.Errorf("answer %q: got %q, want %s", answer, c.agent.answers, want)
+		}
+		if (want == "apt-1=false") != strings.Contains(out, "Refused.") {
+			t.Errorf("answer %q:\n%s", answer, out)
+		}
 	}
 }

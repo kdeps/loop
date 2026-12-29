@@ -50,3 +50,20 @@ func TestFindNamesTheInstallCommand(t *testing.T) {
 		t.Fatal("the hint for Windows names the PowerShell script")
 	}
 }
+
+func TestApprovalLineAndQuestion(t *testing.T) {
+	m := approvalLine.FindStringSubmatch(`  approval: "write_file"  see: "kdeps approve"  approve: "kdeps approve apt-1"  reject: "kdeps reject apt-1"`)
+	if m == nil || m[1] != "write_file" || m[2] != "apt-1" {
+		t.Fatalf("got %v", m)
+	}
+	list := "Waiting for a person:\n  apt-1  write_file: Run write_file path=new.txt?  (6s ago, /tmp/ws)\n  4242/apt-2  bash_exec: Run bash_exec command=ls?  (1s ago, /x)\n\nApprove: kdeps approve apt-1\n"
+	if got := question(list, "apt-1"); got != "Run write_file path=new.txt?" {
+		t.Errorf("got %q", got)
+	}
+	if got := question(list, "apt-2"); got != "Run bash_exec command=ls?" {
+		t.Errorf("got %q", got)
+	}
+	if got := question(list, "apt-9"); got != "" {
+		t.Errorf("got %q", got)
+	}
+}

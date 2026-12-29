@@ -30,12 +30,22 @@ type Server struct {
 	Token string
 
 	base string
+	bin  string // the kdeps program, to answer an approval
 	cmd  *exec.Cmd
 	done chan struct{} // closed when kdeps has ended
 
 	mu    sync.Mutex
 	lines []string // the last lines that kdeps printed
 	subs  map[chan Tool]struct{}
+	asks  map[chan Approval]struct{}
+}
+
+// Approval is a tool call that waits until a person allows it.
+type Approval struct {
+	// ID names the call for Answer, such as apt-1.
+	ID string
+	// Tool is the tool that the agent wants to call.
+	Tool string
 }
 
 // Tool is one finished tool call of the agent.
@@ -63,7 +73,7 @@ func Start(bin, workflow string, ws *agent.Workspace, cfg config.Config, port in
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
 	s := &Server{
 		URL: base + "/api/v1/chat", Token: hex.EncodeToString(secret),
-		base: base, done: make(chan struct{}), subs: map[chan Tool]struct{}{},
+		base: base, bin: bin, done: make(chan struct{}), subs: map[chan Tool]struct{}{},
 	}
 	// The command has no context: Stop ends it, with the processes it started.
 	cmd := exec.Command(bin, "run", workflow)
@@ -90,6 +100,9 @@ func Start(bin, workflow string, ws *agent.Workspace, cfg config.Config, port in
 // toolLine matches the fields that kdeps logs under "Tool call completed".
 var toolLine = regexp.MustCompile(`\btool: "([^"]+)"\s+duration_ms: (\d+)`)
 
+// approvalLine matches the fields that kdeps logs under "Waiting for approval".
+var approvalLine = regexp.MustCompile(`\bapproval: "([^"]+)".*\bapprove: "kdeps approve ([^"\s]+)"`)
+
 // read keeps the last lines of kdeps and tells the subscribers about each
 // finished tool call.
 func (s *Server) read(out io.Reader) {
@@ -114,6 +127,14 @@ func (s *Server) read(out io.Reader) {
 				}
 			}
 		}
+		if m := approvalLine.FindStringSubmatch(line); m != nil {
+			for ask := range s.asks {
+				select {
+				case ask <- Approval{ID: m[2], Tool: m[1]}:
+				default:
+				}
+			}
+		}
 		s.mu.Unlock()
 	}
 	// Drain what a too long line left, so that kdeps never blocks on its output.
@@ -135,6 +156,65 @@ func (s *Server) Tools() (<-chan Tool, func()) {
 		delete(s.subs, ch)
 		s.mu.Unlock()
 	}
+}
+
+// Approvals gives the tool calls that start to wait for a person from now
+// on. Call the returned function when done.
+func (s *Server) Approvals() (<-chan Approval, func()) {
+	ch := make(chan Approval, 8)
+	s.mu.Lock()
+	if s.asks == nil {
+		s.asks = map[chan Approval]struct{}{}
+	}
+	s.asks[ch] = struct{}{}
+	s.mu.Unlock()
+	return ch, func() {
+		s.mu.Lock()
+		delete(s.asks, ch)
+		s.mu.Unlock()
+	}
+}
+
+// Question is what kdeps asks about a waiting call, such as
+// "Run write_file path=new.txt?". It is "" when kdeps does not say.
+func (s *Server) Question(ctx context.Context, id string) string {
+	out, err := Output(ctx, s.bin, "approve")
+	if err != nil {
+		return ""
+	}
+	return question(out, id)
+}
+
+// question finds the line of id in the list of kdeps approve:
+// "  apt-1  write_file: Run write_file path=new.txt?  (6s ago, /folder)".
+func question(list, id string) string {
+	for _, line := range strings.Split(list, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || (fields[0] != id && !strings.HasSuffix(fields[0], "/"+id)) {
+			continue
+		}
+		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), fields[0]))
+		if cut := strings.LastIndex(text, "  ("); cut > 0 {
+			text = text[:cut]
+		}
+		if _, after, found := strings.Cut(text, ": "); found {
+			text = after
+		}
+		return strings.TrimSpace(text)
+	}
+	return ""
+}
+
+// Answer allows or refuses a waiting call.
+func (s *Server) Answer(ctx context.Context, id string, allow bool) error {
+	verb := "reject"
+	if allow {
+		verb = "approve"
+	}
+	if _, err := Output(ctx, s.bin, verb, id); err != nil {
+		return fmt.Errorf("kdeps %s %s: %w", verb, id, err)
+	}
+	return nil
 }
 
 // LastLine is the last thing that kdeps printed, such as the progress of a
