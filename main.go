@@ -187,7 +187,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	// SIGHUP comes when the terminal of loop closes.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	switch command {
@@ -233,7 +234,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			code, err = engine.Chat(ctx, kdeps, workflow, ws, cfg, f.verbose)
 			break
 		}
-		code, err = chat(home, ws, cfg, stdout, f.resume)
+		code, err = chat(ctx, home, ws, cfg, stdout, f.resume)
 	}
 	if err != nil {
 		return fail(stderr, err)
@@ -242,10 +243,6 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 }
 
 func openWindow(ctx context.Context, stderr io.Writer, home, dir string, cfg config.Config, f flags) int {
-	if cfg.Mode == config.ModeAsk {
-		return fail(stderr, errors.New("the window cannot ask before a tool call yet: "+
-			"use --mode workspace-write or read-only, or chat in the terminal with --mode ask"))
-	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	opts := window.Options{
@@ -263,7 +260,7 @@ func openWindow(ctx context.Context, stderr io.Writer, home, dir string, cfg con
 }
 
 // chat runs the prompt of loop on the terminal.
-func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer, resume bool) (int, error) {
+func chat(ctx context.Context, home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer, resume bool) (int, error) {
 	var words []string
 	for _, skill := range ws.Skills(cfg) {
 		words = append(words, "/"+skill.Name)
@@ -273,6 +270,19 @@ func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer,
 		return 1, err
 	}
 	defer closer.Close()
+	// The prompt waits for a key, so a signal that ends loop cannot go
+	// through it: give the terminal back and stop kdeps from here.
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-ctx.Done():
+			closer.Close()
+			engine.StopAll()
+			os.Exit(143)
+		case <-finished:
+		}
+	}()
 	err = repl.Run(repl.Options{
 		Home: home, Workspace: ws, Config: cfg, Version: version,
 		Start: repl.StartKdeps(engine.Find),

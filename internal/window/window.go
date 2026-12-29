@@ -63,9 +63,21 @@ type App struct {
 	ready   bool
 	busy    bool // a request is running
 
+	// asker stands in for kdeps in a test. nil asks the running kdeps.
+	asker approver
+	// waiting are the tool calls that wait for the user, by id.
+	waiting map[string]approver
+
 	viewers  int // open pages
 	lastSeen time.Time
 	seen     bool
+}
+
+// approver is the part of kdeps that asks before a tool call in ask mode.
+type approver interface {
+	Approvals() (<-chan engine.Approval, func())
+	Question(ctx context.Context, id string) string
+	Answer(ctx context.Context, id string, allow bool) error
 }
 
 // Run serves the window until the user closes it, ctx ends, or Quit.
@@ -241,6 +253,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/history", a.guard(a.handleHistory))
 	mux.HandleFunc("GET /api/alive", a.guard(a.handleAlive))
 	mux.HandleFunc("POST /api/chat", a.guard(a.handleChat))
+	mux.HandleFunc("POST /api/approve", a.guard(a.handleApprove))
 	mux.HandleFunc("POST /api/new", a.guard(a.handleNew))
 	mux.HandleFunc("POST /api/workspace", a.guard(a.handleWorkspace))
 	mux.HandleFunc("POST /api/browse", a.guard(a.handleBrowse))
@@ -405,8 +418,32 @@ func (a *App) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"dir": dir})
 }
 
+// handleApprove allows or refuses a tool call that waits for the user.
+func (a *App) handleApprove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID    string `json:"id"`
+		Allow bool   `json:"allow"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	a.mu.Lock()
+	asker, found := a.waiting[body.ID]
+	delete(a.waiting, body.ID)
+	a.mu.Unlock()
+	if !found {
+		writeError(w, http.StatusNotFound, "No tool call waits for this answer.")
+		return
+	}
+	if err := asker.Answer(r.Context(), body.ID, body.Allow); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"allow": body.Allow})
+}
+
 // handleChat runs one request of the user and streams the answer as
-// server-sent events: text, restart, tool, then done or error.
+// server-sent events: text, restart, tool, approval, then done or error.
 func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Message string `json:"message"`
@@ -437,10 +474,15 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	a.busy = true
 	ws, server := a.ws, a.server
+	var asker approver = server
+	if a.asker != nil {
+		asker = a.asker
+	}
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		a.busy = false
+		a.waiting = nil // the request ended: kdeps dropped what waited
 		a.lastSeen = time.Now()
 		a.mu.Unlock()
 	}()
@@ -457,12 +499,26 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	go server.Ask(r.Context(), ws.Session, message, nil, events)
 	tools, unsubscribe := server.Tools()
 	defer unsubscribe()
+	approvals, unask := asker.Approvals()
+	defer unask()
 
 	for {
 		select {
 		case tool := <-tools:
 			turn.Tools = append(turn.Tools, tool)
 			send(w, "tool", tool)
+		case approval := <-approvals:
+			question := asker.Question(r.Context(), approval.ID)
+			if question == "" {
+				question = "Run " + approval.Tool + "?"
+			}
+			a.mu.Lock()
+			if a.waiting == nil {
+				a.waiting = map[string]approver{}
+			}
+			a.waiting[approval.ID] = asker
+			a.mu.Unlock()
+			send(w, "approval", map[string]string{"id": approval.ID, "tool": approval.Tool, "question": question})
 		case ev, open := <-events:
 			if !open {
 				return
