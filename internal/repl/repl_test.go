@@ -305,3 +305,46 @@ func TestParseModels(t *testing.T) {
 		t.Errorf("got %+v", models)
 	}
 }
+
+func TestSettingsCommandsRestartAndSave(t *testing.T) {
+	c := newChat(t, "/thinking", "/thinking high", "/thinking loud", "/context 32k", "/context tiny", "/judges on", "/judges", "/context auto")
+	out := c.run(t)
+	if len(c.started) != 5 {
+		t.Fatalf("want a start and 4 restarts, got %d:\n%s", len(c.started), out)
+	}
+	last := c.started[4]
+	if last.Thinking != "high" || last.ContextLength != 0 || !last.Judges || c.started[2].ContextLength != 32768 {
+		t.Errorf("starts: %+v", c.started)
+	}
+	cfg, err := config.Load(c.opts.Home)
+	if err != nil || cfg.Thinking != "high" || cfg.ContextLength != 0 || !cfg.Judges {
+		t.Errorf("saved: %+v %v", cfg, err)
+	}
+	for _, want := range []string{"Thinking: auto", `thinking "loud"`, "Context: 32768 tokens.", "Use: /context SIZE", "Judges: on: kdeps picks"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestMemory(t *testing.T) {
+	c := newChat(t, "/memory", "/memory search TABS", "/memory show style", "/memory show nope")
+	c.opts.NotesDir = t.TempDir()
+	os.WriteFile(filepath.Join(c.opts.NotesDir, "style-guide.md"), []byte("---\ntype: fact\n---\n# Style\nUse tabs in Go files.\n"), 0o600)
+	os.WriteFile(filepath.Join(c.opts.NotesDir, "deploy.md"), []byte("Deploy with make ship.\n"), 0o600)
+	out := c.run(t)
+	for _, want := range []string{"deploy", "Deploy with make ship.", "style-guide", "Use tabs in Go files.", "No note starts with nope"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "Deploy with make ship.") != 1 {
+		t.Errorf("the search for tabs must not show the deploy note:\n%s", out)
+	}
+
+	empty := newChat(t, "/memory")
+	empty.opts.NotesDir = t.TempDir()
+	if out := empty.run(t); !strings.Contains(out, "remembers nothing") {
+		t.Errorf("output:\n%s", out)
+	}
+}

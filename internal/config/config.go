@@ -26,6 +26,11 @@ const (
 // Modes lists the permission modes, the most careful first.
 func Modes() []string { return []string{ModeReadOnly, ModeAsk, ModeWrite, ModeFull} }
 
+// ThinkingModes are the values of thinking.
+func ThinkingModes() []string {
+	return []string{"none", "minimal", "low", "medium", "high", "xhigh", "auto"}
+}
+
 // DefaultTools are the built-in kdeps tools that the agent gets.
 func DefaultTools() []string {
 	return []string{"read_file", "edit_file", "write_file", "list_files", "search_local", "bash_exec"}
@@ -49,6 +54,13 @@ type Config struct {
 	Memory *bool `yaml:"memory"`
 	// Instructions go to the model with each request.
 	Instructions string `yaml:"instructions"`
+	// Thinking is how much the model reasons before it answers: none,
+	// minimal, low, medium, high, xhigh or auto. Empty leaves it to kdeps.
+	Thinking string `yaml:"thinking"`
+	// ContextLength is the context of the model in tokens. 0 leaves it to kdeps.
+	ContextLength int `yaml:"contextLength"`
+	// Judges lets kdeps pick judges that review each answer before it shows.
+	Judges bool `yaml:"judges"`
 	// Kdeps is the path of the kdeps program. Empty looks on PATH.
 	Kdeps string `yaml:"kdeps"`
 }
@@ -149,6 +161,12 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxRounds < 2 {
 		return fmt.Errorf("maxRounds %d: the agent needs 2 or more model calls for a request", c.MaxRounds)
+	}
+	if c.Thinking != "" && !slices.Contains(ThinkingModes(), c.Thinking) {
+		return fmt.Errorf("thinking %q: use one of %s", c.Thinking, strings.Join(ThinkingModes(), ", "))
+	}
+	if c.ContextLength != 0 && c.ContextLength < 2048 {
+		return fmt.Errorf("contextLength %d: the agent needs 2048 tokens or more", c.ContextLength)
 	}
 	for _, tool := range c.Tools {
 		if !toolName(tool) {

@@ -11,7 +11,7 @@ import (
 
 // Set saves one key of the settings file in home, and keeps the other keys
 // and the comments of the user.
-func Set(home, key, value string) error {
+func Set(home, key string, value any) error {
 	path := Path(home)
 	var doc yaml.Node
 	data, err := os.ReadFile(path)
@@ -25,7 +25,10 @@ func Set(home, key, value string) error {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	mapping := doc.Content[0]
-	scalar := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+	scalar := &yaml.Node{}
+	if err := scalar.Encode(value); err != nil {
+		return err
+	}
 	found := false
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {

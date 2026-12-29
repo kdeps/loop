@@ -11,10 +11,17 @@ chat:
 {{- if .Streaming }}
     streaming: true
 {{- end }}
+{{- if .Thinking }}
+    thinking:
+      mode: {{ .Thinking | yaml }}
+{{- end }}
   context:
     prompt: "{{ "{{ get('message') }}" }}"
     files:
       - "{{ "{{ default(get('files'), '') }}" }}"
+{{- if .ContextLength }}
+    contextLength: {{ .ContextLength }}
+{{- end }}
     scenario:
       - role: system
         prompt: {{ .System | yaml }}
@@ -25,3 +32,7 @@ chat:
     maxRounds: {{ .MaxRounds }}
     session: "{{ "{{ get('session') }}" }}"
     memory: {{ .Memory }}
+{{- if .Judges }}
+  guardrails:
+    judges: auto
+{{- end }}

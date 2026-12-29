@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -61,6 +62,9 @@ type Options struct {
 	Models func() ([]Model, error)
 	// Resume asks which conversation to continue before the first prompt.
 	Resume bool
+	// NotesDir is where kdeps keeps what the agent remembers about the
+	// folder, as one markdown file for each fact. Empty finds it.
+	NotesDir string
 	// Shell runs a line of the user. nil uses the shell of the system.
 	Shell func(ctx context.Context, dir, line string) (string, error)
 	// Edit opens text in the editor of the user and gives what they saved.
@@ -100,6 +104,10 @@ func commands() []command {
 		{"model list", "[words]", "List the local models, or those that match the words", nil},
 		{"model default", "<name>", "Save the model that loop starts with", nil},
 		{"permission", "[read-only|workspace-write|full]", "Show or set what the agent may do; loop keeps it", (*REPL).cmdPermission},
+		{"thinking", "[none|minimal|low|medium|high|xhigh|auto]", "Show or set how much the model reasons; loop keeps it", (*REPL).cmdThinking},
+		{"context", "[size|auto]", "Show or set the context of the model, such as 32k; loop keeps it", (*REPL).cmdContext},
+		{"judges", "[on|off]", "Show or set the review of each answer by judges; loop keeps it", (*REPL).cmdJudges},
+		{"memory", "[show <name>|search <words>]", "Show what the agent remembers about this folder", (*REPL).cmdMemory},
 		{"session", "", "Pick a conversation of this folder to continue", (*REPL).cmdSession},
 		{"session list", "", "List the conversations of this folder", nil},
 		{"session load", "<id>", "Continue an earlier conversation", nil},
@@ -652,6 +660,178 @@ func (r *REPL) cmdPermission(args string) bool {
 	}
 	r.say("Permission: " + mode + ". loop keeps it for the next start.")
 	return false
+}
+
+// keep applies a changed setting and saves it under key in the settings
+// file. It says what when it worked.
+func (r *REPL) keep(next config.Config, key string, value any, done string) {
+	if !r.restart(next) {
+		return
+	}
+	if err := config.Set(r.opts.Home, key, value); err != nil {
+		r.fail("Set for this chat, but not saved: " + err.Error())
+		return
+	}
+	r.say(done + " loop keeps it for the next start.")
+}
+
+func (r *REPL) cmdThinking(args string) bool {
+	if args == "" {
+		mode := r.cfg.Thinking
+		if mode == "" {
+			mode = "auto (kdeps turns it on for a model that reasons)"
+		}
+		r.say("Thinking: " + mode)
+		r.say(r.opts.Style.Dim("One of " + strings.Join(config.ThinkingModes(), ", ") + "."))
+		return false
+	}
+	next := r.cfg
+	next.Thinking = args
+	r.keep(next, "thinking", args, "Thinking: "+args+".")
+	return false
+}
+
+// tokens reads a number of tokens such as 32768 or 32k.
+func tokens(text string) (int, bool) {
+	scale := 1
+	if lower := strings.ToLower(text); strings.HasSuffix(lower, "k") {
+		scale, text = 1024, lower[:len(lower)-1]
+	}
+	n, err := strconv.Atoi(text)
+	return n * scale, err == nil && n > 0
+}
+
+func (r *REPL) cmdContext(args string) bool {
+	switch {
+	case args == "":
+		size := "auto (kdeps chooses: 8192 for a local model)"
+		if r.cfg.ContextLength > 0 {
+			size = strconv.Itoa(r.cfg.ContextLength) + " tokens"
+		}
+		r.say("Context: " + size)
+	case args == "auto":
+		next := r.cfg
+		next.ContextLength = 0
+		r.keep(next, "contextLength", 0, "Context: auto.")
+	default:
+		size, ok := tokens(args)
+		if !ok {
+			r.fail("Use: /context SIZE, such as 32768 or 32k, or /context auto")
+			return false
+		}
+		next := r.cfg
+		next.ContextLength = size
+		r.keep(next, "contextLength", size, fmt.Sprintf("Context: %d tokens.", size))
+	}
+	return false
+}
+
+func (r *REPL) cmdJudges(args string) bool {
+	switch args {
+	case "":
+		state := "off"
+		if r.cfg.Judges {
+			state = "on: kdeps picks up to 3 judges for each answer"
+		}
+		r.say("Judges: " + state)
+	case "on", "auto", "off":
+		next := r.cfg
+		next.Judges = args != "off"
+		r.keep(next, "judges", next.Judges, "Judges: "+args+".")
+	default:
+		r.fail("Use: /judges on, or /judges off")
+	}
+	return false
+}
+
+// notesDir is where kdeps keeps the memory notes of the folder.
+func (r *REPL) notesDir() string {
+	if r.opts.NotesDir != "" {
+		return r.opts.NotesDir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".kdeps", "notes", "projects", filepath.Base(r.ws.Dir), "memory")
+}
+
+func (r *REPL) cmdMemory(args string) bool {
+	dir := r.notesDir()
+	entries, _ := os.ReadDir(dir)
+	type note struct{ name, text string }
+	var notes []note
+	for _, entry := range entries {
+		name, isNote := strings.CutSuffix(entry.Name(), ".md")
+		if !isNote {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err == nil {
+			notes = append(notes, note{name, string(data)})
+		}
+	}
+	if len(notes) == 0 {
+		r.say("The agent remembers nothing about this folder yet. Say \"remember that ...\" to save a fact.")
+		return false
+	}
+	verb, rest, _ := strings.Cut(args, " ")
+	rest = strings.TrimSpace(rest)
+	switch {
+	case verb == "show" && rest != "":
+		for _, n := range notes {
+			if n.name == rest || strings.HasPrefix(n.name, rest) {
+				r.say(r.opts.Style.Bold(n.name))
+				fmt.Fprint(r.opts.Out, r.opts.Style.Markdown(n.text))
+				return false
+			}
+		}
+		r.fail("No note starts with " + rest + ". /memory lists them.")
+	case verb == "" || (verb == "search" && rest != ""):
+		shown, records := 0, 0
+		for _, n := range notes {
+			if verb == "search" && !strings.Contains(strings.ToLower(n.name+" "+n.text), strings.ToLower(rest)) {
+				continue
+			}
+			// kdeps also keeps a record of each tool call and of the last
+			// turn here. They show only in a search.
+			if verb == "" && (strings.HasPrefix(n.name, "status-") || strings.HasPrefix(n.name, "turn-")) {
+				records++
+				continue
+			}
+			shown++
+			r.say(fmt.Sprintf("  %-40s %s", clip(n.name, 40), r.opts.Style.Dim(clip(firstLine(n.text), 60))))
+		}
+		if records > 0 {
+			r.say(r.opts.Style.Dim(fmt.Sprintf("  and %d records of tool calls and turns: /memory search status shows them", records)))
+		}
+		if shown == 0 && records == 0 {
+			r.say("No note has " + rest + ".")
+			return false
+		}
+		r.say(r.opts.Style.Dim("/memory show NAME shows one. The notes are files in " + dir + ": change or delete a file to change what the agent knows."))
+	default:
+		r.fail("Use: /memory, /memory show NAME, or /memory search WORDS")
+	}
+	return false
+}
+
+// firstLine is the first line of a note that is text: not empty, not a
+// heading mark and not front matter.
+func firstLine(text string) string {
+	inFront := false
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "---" && (i == 0 || inFront) {
+			inFront = !inFront
+			continue
+		}
+		if inFront || line == "" {
+			continue
+		}
+		return strings.TrimSpace(strings.TrimLeft(line, "#"))
+	}
+	return ""
 }
 
 func (r *REPL) loadSession(id string) {

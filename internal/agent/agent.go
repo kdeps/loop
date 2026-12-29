@@ -151,6 +151,9 @@ type values struct {
 	MaxRounds, Port          int
 	Memory, Streaming        bool
 	Instructions             string
+	Thinking                 string
+	ContextLength            int
+	Judges                   bool
 }
 
 // Write writes the workflow of a variant and returns the path of its
@@ -164,6 +167,7 @@ func (w *Workspace) Write(variant Variant, opts Options) (string, error) {
 		Memory:       cfg.Memory == nil || *cfg.Memory,
 		Streaming:    variant == Window,
 		Instructions: strings.TrimSpace(cfg.Instructions),
+		Thinking:     cfg.Thinking, ContextLength: cfg.ContextLength, Judges: cfg.Judges,
 	}
 	system, err := render("system.txt", v)
 	if err != nil {

@@ -72,6 +72,10 @@ The test expects a 401, and the handler returns a 403 since ...
 | `/model list [words]` | Lists the local models that match the words, with every size |
 | `/model default <name>` | Saves the model that loop starts with |
 | `/permission [mode]` | Shows or sets what the agent may do. loop keeps it |
+| `/thinking [mode]` | Shows or sets how much the model reasons: `none` to `xhigh`, or `auto`. loop keeps it |
+| `/context [size]` | Shows or sets the context of the model, such as `32k`. loop keeps it |
+| `/judges [on\|off]` | Judges review each answer before it shows. loop keeps it |
+| `/memory` | Shows what the agent remembers about this folder. `show NAME` and `search WORDS` too |
 | `/session` | Lists the conversations of this folder. Pick one by its number to continue it |
 | `/session list`, `/session load <id>` | Lists them, continues one by its id |
 | `/history` | Shows this conversation again |
@@ -143,6 +147,9 @@ backend: ""              # or LOOP_BACKEND, --backend. Empty uses the backend of
 mode: workspace-write    # or LOOP_MODE, --mode
 maxRounds: 40            # model calls for one request. Or LOOP_MAX_ROUNDS, --max-rounds
 memory: true             # keep facts about a folder for later conversations
+thinking: ""             # none, minimal, low, medium, high, xhigh or auto. Empty leaves it to kdeps
+contextLength: 0         # context of the model in tokens. 0 leaves it to kdeps
+judges: false            # judges review each answer
 tools: [read_file, edit_file, write_file, list_files, search_local, bash_exec]
 instructions: |          # goes to the model with each request
   Use tabs in Go files.

@@ -69,6 +69,7 @@ func TestWriteGivesValidYAML(t *testing.T) {
 	cfg := config.Default()
 	cfg.Backend = "ollama"
 	cfg.Instructions = "Use tabs.\nLine: two"
+	cfg.Thinking, cfg.ContextLength, cfg.Judges = "high", 16384, true
 	for _, variant := range []Variant{Terminal, Window} {
 		path, err := ws.Write(variant, Options{Config: cfg, Port: 4242})
 		if err != nil {
@@ -107,10 +108,13 @@ func TestWriteGivesValidYAML(t *testing.T) {
 				Model struct {
 					Name, Backend string
 					Streaming     bool
+					Thinking      struct{ Mode string }
 				}
-				Context struct {
-					Prompt   string
-					Scenario []struct{ Role, Prompt string }
+				Guardrails struct{ Judges string }
+				Context    struct {
+					Prompt        string
+					ContextLength int `yaml:"contextLength"`
+					Scenario      []struct{ Role, Prompt string }
 				}
 				Loop struct {
 					Tools     []string
@@ -130,6 +134,9 @@ func TestWriteGivesValidYAML(t *testing.T) {
 		}
 		if len(chat.Loop.Tools) != len(cfg.Tools) || chat.Loop.MaxRounds != cfg.MaxRounds || !chat.Loop.Memory {
 			t.Errorf("%s: loop %+v", variant, chat.Loop)
+		}
+		if chat.Model.Thinking.Mode != "high" || chat.Context.ContextLength != 16384 || chat.Guardrails.Judges != "auto" {
+			t.Errorf("%s: thinking %q, context %d, judges %q", variant, chat.Model.Thinking.Mode, chat.Context.ContextLength, chat.Guardrails.Judges)
 		}
 		system := chat.Context.Scenario[0].Prompt
 		if !strings.Contains(system, ws.Dir) || !strings.Contains(system, "Line: two") {
