@@ -34,14 +34,16 @@ func (l *lines) Readline() (string, error) {
 // fakeAgent answers each request with its text, and records the requests.
 type fakeAgent struct {
 	asked   []string
+	files   []string
 	session []string
 	stopped int
 	answer  func(message string) engine.Event
 	tools   chan engine.Tool
 }
 
-func (f *fakeAgent) Ask(_ context.Context, session, message string, events chan<- engine.Event) {
+func (f *fakeAgent) Ask(_ context.Context, session, message string, files []string, events chan<- engine.Event) {
 	f.asked = append(f.asked, message)
+	f.files = append(f.files, files...)
 	f.session = append(f.session, session)
 	events <- engine.Event{Name: "text", Text: "pre"}
 	if f.answer != nil {
@@ -140,13 +142,13 @@ func TestAPathIsARequestNotACommand(t *testing.T) {
 }
 
 func TestNewAndSession(t *testing.T) {
-	c := newChat(t, "first", "/new", "second", "/session")
+	c := newChat(t, "first", "/new", "second", "/session list")
 	first := c.opts.Workspace.Session
 	out := c.run(t)
 	if c.agent.session[0] != first || c.agent.session[1] == first {
 		t.Errorf("/new must change the conversation: %q", c.agent.session)
 	}
-	if !strings.Contains(out, " 1 turns  first") || !strings.Contains(out, "* "+c.agent.session[1]) {
+	if !strings.Contains(out, " 1 turns  first") || !strings.Contains(out, "* 1  ") {
 		t.Errorf("/session must list both and mark the current one:\n%s", out)
 	}
 
@@ -231,7 +233,7 @@ func TestAnErrorOfTheAgentKeepsTheChat(t *testing.T) {
 		return engine.Event{Name: "error", Text: "no model configured for backend openai"}
 	}
 	out := c.run(t)
-	if len(c.agent.asked) != 2 || !strings.Contains(out, "/model NAME") {
+	if len(c.agent.asked) != 2 || !strings.Contains(out, "/model ministral3") {
 		t.Errorf("asked %d, output:\n%s", len(c.agent.asked), out)
 	}
 }
@@ -249,5 +251,57 @@ func TestAFailedStartIsAnError(t *testing.T) {
 	c.opts.Config.Model = "broken"
 	if err := Run(c.opts); err == nil {
 		t.Fatal("want the error of kdeps")
+	}
+}
+
+func TestModelPicker(t *testing.T) {
+	c := newChat(t, "/model", "2", "/model", "", "/model", "9", "/model list mini", "/model", "gpt-x openai")
+	c.opts.Models = func() ([]Model, error) {
+		return []Model{{"llama3.1", "8B parameters, 5.2 GB"}, {"ministral3", "3B parameters, 3.2 GB"}}, nil
+	}
+	out := c.run(t)
+	if len(c.started) != 3 || c.started[1].Model != "ministral3" || c.started[2].Model != "gpt-x" || c.started[2].Backend != "openai" {
+		t.Errorf("starts: %+v", c.started)
+	}
+	for _, want := range []string{" 1  llama3.1", "3B parameters, 3.2 GB", "Type a number from 1 to 2."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSessionPickerAndResume(t *testing.T) {
+	c := newChat(t, "first", "/new", "second")
+	first := c.opts.Workspace.Session
+	c.run(t)
+
+	again := newChat(t, "2", "third", "/session", "", "/session load nope")
+	again.opts.Home, again.opts.Workspace, again.opts.Resume = c.opts.Home, c.opts.Workspace, true
+	out := again.run(t)
+	if len(again.agent.session) != 1 || again.agent.session[0] != first {
+		t.Errorf("--resume and 2 must continue the older conversation %s, got %q", first, again.agent.session)
+	}
+	if !strings.Contains(out, "No conversation, or more than one, starts with nope") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestAPictureIsAttached(t *testing.T) {
+	c := newChat(t, "what is in @shot.png?")
+	path := filepath.Join(c.opts.Workspace.Dir, "shot.png")
+	os.WriteFile(path, []byte{0x89, 'P', 'N', 'G'}, 0o600)
+	c.run(t)
+	if len(c.agent.files) != 1 || c.agent.files[0] != path || c.agent.asked[0] != "what is in shot.png?" {
+		t.Errorf("files %q, asked %q", c.agent.files, c.agent.asked)
+	}
+}
+
+func TestParseModels(t *testing.T) {
+	table := "TYPE   ALIAS     PARAMS   QUANT    SIZE       DOWNLOADS   URL\n----   -----     ------   -----    ----       ---------   ---\n" +
+		"LF     olmo7     7B       Q4_K_M   4.5 GB     1k          https://x/a\n" +
+		"LF     gemma2    2B       Q4_K_M   2.0 GB     4k          https://x/b\n"
+	models := parseModels(table)
+	if len(models) != 2 || models[0].Name != "gemma2" || models[0].About != "2B parameters, 2.0 GB" {
+		t.Errorf("got %+v", models)
 	}
 }

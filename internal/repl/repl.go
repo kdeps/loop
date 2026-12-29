@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,8 @@ import (
 // Backend is a running agent: kdeps, or a stand-in for a test.
 type Backend interface {
 	// Ask runs one request and closes events after done or error.
-	Ask(ctx context.Context, session, message string, events chan<- engine.Event)
+	// files are paths of pictures and documents for the model.
+	Ask(ctx context.Context, session, message string, files []string, events chan<- engine.Event)
 	// Tools gives the tool calls that finish from now on.
 	Tools() (<-chan engine.Tool, func())
 	Stop()
@@ -55,12 +57,23 @@ type Options struct {
 	// Bell rings the terminal when an answer took longer than BellAfter.
 	Bell      bool
 	BellAfter time.Duration
+	// Models lists the models that the user can pick from. nil lists none.
+	Models func() ([]Model, error)
+	// Resume asks which conversation to continue before the first prompt.
+	Resume bool
 	// Shell runs a line of the user. nil uses the shell of the system.
 	Shell func(ctx context.Context, dir, line string) (string, error)
 	// Edit opens text in the editor of the user and gives what they saved.
 	Edit func(text string) (string, error)
 	// Copy puts text on the clipboard.
 	Copy func(text string) error
+}
+
+// Model is one model that /model offers.
+type Model struct {
+	Name string
+	// About says what the user wants to know before they pick: the size.
+	About string
 }
 
 // REPL is a running chat.
@@ -83,10 +96,12 @@ func commands() []command {
 		{"help", "", "Show this list", (*REPL).cmdHelp},
 		{"new", "", "Start a new conversation", (*REPL).cmdNew},
 		{"clear", "", "The same as /new", (*REPL).cmdNew},
-		{"model", "[name [backend]]", "Show the model, or change it for this chat", (*REPL).cmdModel},
+		{"model", "[name [backend]]", "Change the model for this chat. No name lists models to pick from", (*REPL).cmdModel},
+		{"model list", "[words]", "List the local models, or those that match the words", nil},
 		{"model default", "<name>", "Save the model that loop starts with", nil},
 		{"permission", "[read-only|workspace-write|full]", "Show or set what the agent may do; loop keeps it", (*REPL).cmdPermission},
-		{"session", "[list]", "List the conversations of this folder", (*REPL).cmdSession},
+		{"session", "", "Pick a conversation of this folder to continue", (*REPL).cmdSession},
+		{"session list", "", "List the conversations of this folder", nil},
 		{"session load", "<id>", "Continue an earlier conversation", nil},
 		{"history", "", "Show this conversation again", (*REPL).cmdHistory},
 		{"copy", "", "Copy the last answer to the clipboard", (*REPL).cmdCopy},
@@ -136,6 +151,10 @@ func Run(opts Options) error {
 	r.say(r.opts.Style.Dim("Type a request. /help lists the commands, Ctrl+C stops an answer, Ctrl+D leaves."))
 	if turns := r.ws.Turns(r.ws.Session); len(turns) > 0 {
 		r.say(r.opts.Style.Dim(fmt.Sprintf("Continuing a conversation of %d turns. /new starts another, /history shows it.", len(turns))))
+	}
+
+	if opts.Resume {
+		r.pickSession()
 	}
 
 	interrupts := 0
@@ -257,7 +276,7 @@ func (r *REPL) ask(message string) {
 			return
 		}
 	}
-	expanded, notes := expandRefs(message, r.ws.Dir)
+	expanded, files, notes := expandRefs(message, r.ws.Dir)
 	for _, note := range notes {
 		r.say(r.opts.Style.Dim("  " + note))
 	}
@@ -272,7 +291,7 @@ func (r *REPL) ask(message string) {
 	events := make(chan engine.Event, 16)
 	tools, unsubscribe := r.backend.Tools()
 	defer unsubscribe()
-	go r.backend.Ask(ctx, r.ws.Session, expanded, events)
+	go r.backend.Ask(ctx, r.ws.Session, expanded, files, events)
 
 	turn := agent.Turn{Message: message}
 	started := time.Now()
@@ -280,6 +299,7 @@ func (r *REPL) ask(message string) {
 	defer spin.Stop()
 	frames := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 	frame := 0
+	preview := "" // what the model has written so far
 	clear := func() {
 		if r.opts.Style.Color {
 			fmt.Fprint(r.opts.Out, "\r\x1b[K")
@@ -298,8 +318,11 @@ func (r *REPL) ask(message string) {
 		case <-spin.C:
 			if r.opts.Style.Color {
 				frame++
-				fmt.Fprintf(r.opts.Out, "\r\x1b[K%s", r.opts.Style.Dim(fmt.Sprintf("%c Working  %s",
-					frames[frame%len(frames)], time.Since(started).Round(time.Second))))
+				status := fmt.Sprintf("%c Working  %s", frames[frame%len(frames)], time.Since(started).Round(time.Second))
+				if tail := lastWords(preview, 64); tail != "" {
+					status += "  " + tail
+				}
+				fmt.Fprintf(r.opts.Out, "\r\x1b[K%s", r.opts.Style.Dim(status))
 			}
 		case tool := <-tools:
 			showTool(tool)
@@ -340,15 +363,30 @@ func (r *REPL) ask(message string) {
 					turn.Error = ev.Text
 					r.fail(ev.Text)
 					if strings.Contains(ev.Text, "no model configured") {
-						r.say("Name a model with /model NAME, or get a local one with: kdeps model ministral3")
+						r.say("Name a model, such as: /model ministral3 (a local model, which kdeps downloads the first time)")
 					}
 				}
 				r.ws.AppendTurn(turn)
 				return
+			case "text":
+				// A preview on the status line: kdeps holds text back that
+				// could be a tool call, so only done has the whole answer.
+				preview += ev.Text
+			case "restart":
+				preview = ""
 			}
-			// text and restart are a preview. The answer of done is shown whole.
 		}
 	}
+}
+
+// lastWords is the end of text on one line, at most max characters, with
+// control characters taken out.
+func lastWords(text string, max int) string {
+	text = control.ReplaceAllString(strings.Join(strings.Fields(text), " "), "")
+	if runes := []rune(text); len(runes) > max {
+		return "…" + string(runes[len(runes)-max:])
+	}
+	return text
 }
 
 func millis(n int) string {
@@ -456,6 +494,91 @@ func (r *REPL) restart(next config.Config) bool {
 	return true
 }
 
+// pickCount is how many models or conversations a list offers at once.
+const pickCount = 15
+
+// models gives the models to pick from that match every word.
+func (r *REPL) models(words []string) ([]Model, bool) {
+	if r.opts.Models == nil {
+		return nil, true
+	}
+	all, err := r.opts.Models()
+	if err != nil {
+		r.fail("Could not list the models: " + err.Error())
+		return nil, false
+	}
+	var found []Model
+	for _, model := range all {
+		// The other sizes of a model show only when the user searches.
+		if len(words) == 0 && strings.Contains(model.Name, ":") {
+			continue
+		}
+		text := strings.ToLower(model.Name + " " + model.About)
+		match := true
+		for _, word := range words {
+			match = match && strings.Contains(text, strings.ToLower(word))
+		}
+		if match {
+			found = append(found, model)
+		}
+	}
+	return found, true
+}
+
+// choose asks for a number from 1 to n, or other text. It gives 0 for
+// Enter, for Ctrl+C and for the end of the input.
+func (r *REPL) choose(question string, n int) (number int, text string) {
+	r.opts.In.SetPrompt(question)
+	line, err := r.opts.In.Readline()
+	if err != nil {
+		return 0, ""
+	}
+	line = strings.TrimSpace(line)
+	if picked, err := strconv.Atoi(line); err == nil {
+		if picked < 1 || picked > n {
+			r.fail(fmt.Sprintf("Type a number from 1 to %d.", n))
+			return 0, ""
+		}
+		return picked, ""
+	}
+	return 0, line
+}
+
+func (r *REPL) listModels(words []string) []Model {
+	found, ok := r.models(words)
+	if !ok {
+		return nil
+	}
+	if len(found) == 0 {
+		if len(words) > 0 {
+			r.say("No local model matches " + strings.Join(words, " ") + ".")
+		}
+		return nil
+	}
+	shown := found
+	if len(shown) > pickCount {
+		shown = shown[:pickCount]
+	}
+	for i, model := range shown {
+		r.say(fmt.Sprintf("  %2d  %-24s %s", i+1, model.Name, r.opts.Style.Dim(model.About)))
+	}
+	if len(found) > len(shown) {
+		r.say(r.opts.Style.Dim(fmt.Sprintf("  and %d more: /model list WORDS narrows the list", len(found)-len(shown))))
+	}
+	return shown
+}
+
+func (r *REPL) setModel(name, backend string) {
+	next := r.cfg
+	next.Model = name
+	if backend != "" {
+		next.Backend = backend
+	}
+	if r.restart(next) {
+		r.say("The model is now " + next.Model + ". The conversation goes on.")
+	}
+}
+
 func (r *REPL) cmdModel(args string) bool {
 	fields := strings.Fields(args)
 	switch {
@@ -465,7 +588,26 @@ func (r *REPL) cmdModel(args string) bool {
 			model += " on " + r.cfg.Backend
 		}
 		r.say("Model: " + model)
-		r.say(r.opts.Style.Dim("/model NAME [BACKEND] changes it for this chat. /model default NAME saves it. kdeps model lists the local models."))
+		shown := r.listModels(nil)
+		if len(shown) == 0 {
+			r.say(r.opts.Style.Dim("/model NAME [BACKEND] changes it for this chat. /model default NAME saves it."))
+			return false
+		}
+		r.say(r.opts.Style.Dim("These run on this computer: kdeps downloads one the first time. A cloud model works by its name too."))
+		number, name := r.choose("Number or name (Enter keeps "+r.cfg.Model+"): ", len(shown))
+		switch {
+		case number > 0:
+			r.setModel(shown[number-1].Name, "")
+		case name != "":
+			parts := strings.Fields(name)
+			r.setModel(parts[0], strings.Join(parts[1:], ""))
+		}
+	case fields[0] == "list":
+		if r.opts.Models == nil {
+			r.say("This loop cannot list models. Name one: /model NAME")
+			return false
+		}
+		r.listModels(fields[1:])
 	case fields[0] == "default":
 		if len(fields) != 2 {
 			r.fail("Use: /model default NAME")
@@ -479,14 +621,11 @@ func (r *REPL) cmdModel(args string) bool {
 	case len(fields) > 2:
 		r.fail("Use: /model NAME [BACKEND]")
 	default:
-		next := r.cfg
-		next.Model = fields[0]
+		backend := ""
 		if len(fields) == 2 {
-			next.Backend = fields[1]
+			backend = fields[1]
 		}
-		if r.restart(next) {
-			r.say("The model is now " + next.Model + ". The conversation goes on.")
-		}
+		r.setModel(fields[0], backend)
 	}
 	return false
 }
@@ -515,39 +654,69 @@ func (r *REPL) cmdPermission(args string) bool {
 	return false
 }
 
-func (r *REPL) cmdSession(args string) bool {
-	fields := strings.Fields(args)
-	if len(fields) == 2 && fields[0] == "load" {
-		found, err := r.ws.UseSession(fields[1])
-		switch {
-		case err != nil:
-			r.fail(err.Error())
-		case !found:
-			r.fail("No conversation, or more than one, starts with " + fields[1] + ". /session lists them.")
-		default:
-			r.last = ""
-			r.say(fmt.Sprintf("Continuing %s (%d turns). /history shows it.", r.ws.Session, len(r.ws.Turns(r.ws.Session))))
-		}
-		return false
+func (r *REPL) loadSession(id string) {
+	found, err := r.ws.UseSession(id)
+	switch {
+	case err != nil:
+		r.fail(err.Error())
+	case !found:
+		r.fail("No conversation, or more than one, starts with " + id + ". /session list shows them.")
+	default:
+		r.last = ""
+		r.say(fmt.Sprintf("Continuing %s (%d turns). /history shows it.", r.ws.Session, len(r.ws.Turns(r.ws.Session))))
 	}
-	if len(fields) > 1 || (len(fields) == 1 && fields[0] != "list") {
-		r.fail("Use: /session, or /session load ID")
-		return false
-	}
+}
+
+// listSessions shows the conversations of the folder, the last used first.
+func (r *REPL) listSessions(max int) []agent.SessionInfo {
 	sessions := r.ws.Sessions()
 	if len(sessions) == 0 {
 		r.say("No conversation of this folder has a turn yet.")
-		return false
+		return nil
 	}
-	for _, s := range sessions {
-		mark := "  "
+	if max > 0 && len(sessions) > max {
+		sessions = sessions[:max]
+	}
+	for i, s := range sessions {
+		mark := " "
 		if s.ID == r.ws.Session {
-			mark = "* "
+			mark = "*"
 		}
-		first := clip(strings.Join(strings.Fields(s.First), " "), 60)
-		r.say(fmt.Sprintf("%s%s  %s  %2d turns  %s", mark, s.ID, s.Updated.Local().Format("2006-01-02 15:04"), s.Turns, first))
+		first := clip(strings.Join(strings.Fields(s.First), " "), 56)
+		r.say(fmt.Sprintf(" %s%2d  %s  %2d turns  %s  %s", mark, i+1, s.Updated.Local().Format("2006-01-02 15:04"), s.Turns, first, r.opts.Style.Dim(s.ID)))
 	}
-	r.say(r.opts.Style.Dim("/session load ID continues one. The start of an ID is enough."))
+	return sessions
+}
+
+// pickSession lists the conversations and continues the one that the user picks.
+func (r *REPL) pickSession() {
+	sessions := r.listSessions(pickCount)
+	if len(sessions) == 0 {
+		return
+	}
+	number, text := r.choose("Number to continue (Enter stays in this one): ", len(sessions))
+	switch {
+	case number > 0:
+		r.loadSession(sessions[number-1].ID)
+	case text != "":
+		r.loadSession(text)
+	}
+}
+
+func (r *REPL) cmdSession(args string) bool {
+	fields := strings.Fields(args)
+	switch {
+	case len(fields) == 0:
+		r.pickSession()
+	case len(fields) == 1 && fields[0] == "list":
+		if len(r.listSessions(0)) > 0 {
+			r.say(r.opts.Style.Dim("/session load ID continues one. The start of an ID is enough."))
+		}
+	case len(fields) == 2 && fields[0] == "load":
+		r.loadSession(fields[1])
+	default:
+		r.fail("Use: /session, /session list, or /session load ID")
+	}
 	return false
 }
 

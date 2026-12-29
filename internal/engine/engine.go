@@ -120,7 +120,7 @@ func Ask(ctx context.Context, bin, workflow string, ws *agent.Workspace, cfg con
 	if code != 0 && !verbose {
 		_, _ = stderr.Write(lastErrors(progress.Bytes()))
 		if bytes.Contains(progress.Bytes(), []byte("no model configured")) {
-			_, _ = io.WriteString(stderr, "Name a model with loop --model NAME, or get a local one with: kdeps model ministral3\n")
+			_, _ = io.WriteString(stderr, "Name a model, such as: loop --model ministral3 (a local model, which kdeps downloads the first time)\n")
 		}
 	}
 	return code, err
@@ -152,4 +152,12 @@ func exitCode(err error) (int, error) {
 		return exit.ExitCode(), nil
 	}
 	return 1, err
+}
+
+// Output runs kdeps with arguments and gives what it prints.
+func Output(ctx context.Context, bin string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	hideWindow(cmd)
+	out, err := cmd.Output()
+	return string(out), err
 }

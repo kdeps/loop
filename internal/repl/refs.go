@@ -13,13 +13,25 @@ import (
 // maxRefBytes is the size of the largest file that @file puts in a request.
 const maxRefBytes = 256 * 1024
 
+// maxAttachBytes is the size of the largest picture or document that @file attaches.
+const maxAttachBytes = 20 << 20
+
+// attachable are the kinds of file that kdeps gives to a model as a picture,
+// or as the text that it reads from the document.
+var attachable = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true,
+	".pdf": true, ".docx": true, ".xlsx": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true,
+}
+
 var fileRef = regexp.MustCompile(`(^|\s)@([^\s@]+)`)
 
 // expandRefs puts the text of each @file of a message in its place, under a
 // line with the name. A path is relative to dir. A name that is no readable
 // text file stays as it is, so that @someone in a sentence is not an error.
-// notes says what was put in and what was left out.
-func expandRefs(message, dir string) (expanded string, notes []string) {
+// A picture or a document (PDF, Word, Excel, PowerPoint) is not put in the
+// text: its path is in files, and kdeps gives it to the model. notes says
+// what was put in, attached and left out.
+func expandRefs(message, dir string) (expanded string, files, notes []string) {
 	expanded = fileRef.ReplaceAllStringFunc(message, func(match string) string {
 		lead := ""
 		if !strings.HasPrefix(match, "@") {
@@ -40,6 +52,15 @@ func expandRefs(message, dir string) (expanded string, notes []string) {
 		if err != nil || info.IsDir() {
 			return lead + match
 		}
+		if attachable[strings.ToLower(filepath.Ext(path))] {
+			if info.Size() > maxAttachBytes {
+				notes = append(notes, fmt.Sprintf("@%s is larger than %d MB: loop left it out", name, maxAttachBytes>>20))
+				return lead + match
+			}
+			files = append(files, path)
+			notes = append(notes, fmt.Sprintf("@%s: attached", name))
+			return lead + name + tail
+		}
 		if info.Size() > maxRefBytes {
 			notes = append(notes, fmt.Sprintf("@%s is larger than %d KB: the agent can read it with its tools", name, maxRefBytes/1024))
 			return lead + match
@@ -55,5 +76,5 @@ func expandRefs(message, dir string) (expanded string, notes []string) {
 		notes = append(notes, fmt.Sprintf("@%s: %d lines", name, strings.Count(strings.TrimRight(string(data), "\n"), "\n")+1))
 		return fmt.Sprintf("%s\n--- @%s ---\n%s\n--- end of @%s ---\n%s", lead, name, strings.TrimRight(string(data), "\n"), name, tail)
 	})
-	return expanded, notes
+	return expanded, files, notes
 }

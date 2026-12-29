@@ -46,6 +46,7 @@ Flags:
                         read-only, ask, workspace-write (default) or full
       --max-rounds n    model calls for one request (default 40)
       --new             start a new conversation in place of the last one
+      --resume          pick an earlier conversation of this folder to continue
       --kdeps path      the kdeps program to use
       --plain           use the prompt of kdeps in place of the one of loop
       --verbose         show the step logs of kdeps
@@ -73,7 +74,7 @@ type flags struct {
 	dir, model, backend, mode, kdeps string
 	maxRounds, port                  int
 	fresh, verbose, noOpen, stay     bool
-	plain                            bool
+	plain, resume                    bool
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -118,6 +119,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	fs.BoolVar(&f.fresh, "new", false, "")
 	fs.BoolVar(&f.verbose, "verbose", false, "")
 	fs.BoolVar(&f.plain, "plain", false, "")
+	fs.BoolVar(&f.resume, "resume", false, "")
 	fs.BoolVar(&f.noOpen, "no-open", false, "")
 	fs.BoolVar(&f.stay, "stay", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -231,7 +233,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			code, err = engine.Chat(ctx, kdeps, workflow, ws, cfg, f.verbose)
 			break
 		}
-		code, err = chat(home, ws, cfg, stdout)
+		code, err = chat(home, ws, cfg, stdout, f.resume)
 	}
 	if err != nil {
 		return fail(stderr, err)
@@ -261,7 +263,7 @@ func openWindow(ctx context.Context, stderr io.Writer, home, dir string, cfg con
 }
 
 // chat runs the prompt of loop on the terminal.
-func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer) (int, error) {
+func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer, resume bool) (int, error) {
 	in, closer, err := repl.NewTerminal(home)
 	if err != nil {
 		return 1, err
@@ -271,8 +273,10 @@ func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer)
 		Home: home, Workspace: ws, Config: cfg, Version: version,
 		Start: repl.StartKdeps(engine.Find),
 		In:    in, Out: stdout,
-		Style: repl.Style{Color: repl.ColorTerminal(os.Stdout)},
-		Bell:  os.Getenv("LOOP_NOTIFY") != "off",
+		Style:  repl.Style{Color: repl.ColorTerminal(os.Stdout)},
+		Bell:   os.Getenv("LOOP_NOTIFY") != "off",
+		Models: repl.KdepsModels(func() (string, error) { return engine.Find(cfg) }),
+		Resume: resume,
 	})
 	if err != nil {
 		return 1, err

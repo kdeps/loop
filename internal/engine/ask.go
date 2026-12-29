@@ -14,13 +14,18 @@ import (
 // pieces so far), done (the whole answer) or error.
 type Event struct{ Name, Text string }
 
-// Ask sends one message to kdeps and turns its answer into events. It
+// Ask sends one message to kdeps, with the paths of files to attach, and turns its answer into events. It
 // closes events after done or error.
-func (s *Server) Ask(ctx context.Context, session, message string, events chan<- Event) {
+func (s *Server) Ask(ctx context.Context, session, message string, files []string, events chan<- Event) {
 	defer close(events)
 	fail := func(text string) { events <- Event{"error", text} }
 
-	payload, _ := json.Marshal(map[string]string{"message": message, "session": session})
+	body := map[string]any{"message": message, "session": session}
+	if len(files) > 0 {
+		// Paths of pictures and documents: kdeps gives them to the model.
+		body["files"] = files
+	}
+	payload, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(payload))
 	if err != nil {
 		fail(err.Error())

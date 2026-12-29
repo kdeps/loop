@@ -13,6 +13,8 @@ chat:
 {{- end }}
   context:
     prompt: "{{ "{{ get('message') }}" }}"
+    files:
+      - "{{ "{{ default(get('files'), '') }}" }}"
     scenario:
       - role: system
         prompt: {{ .System | yaml }}

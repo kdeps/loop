@@ -111,7 +111,7 @@ func TestThePageIsServed(t *testing.T) {
 
 func TestChatStreamsTheAnswerAndKeepsIt(t *testing.T) {
 	kdeps := fakeKdeps(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body["message"] != "hello" || body["session"] == "" {
 			t.Errorf("kdeps got %v", body)
@@ -199,7 +199,7 @@ func TestAskStopsWithTheCaller(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	events := make(chan engine.Event, 4)
-	go kdeps.Ask(ctx, "s", "hello", events)
+	go kdeps.Ask(ctx, "s", "hello", nil, events)
 	<-started
 	cancel()
 	if ev := <-events; ev.Name != "error" || ev.Text != "Stopped." {

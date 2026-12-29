@@ -454,7 +454,7 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	events := make(chan engine.Event, 16)
 	// When the page leaves or stops the answer, the context ends the call to
 	// kdeps, and kdeps stops the run.
-	go server.Ask(r.Context(), ws.Session, message, events)
+	go server.Ask(r.Context(), ws.Session, message, nil, events)
 	tools, unsubscribe := server.Tools()
 	defer unsubscribe()
 
