@@ -17,23 +17,29 @@ loop> fix it
 
 ## Install
 
-loop needs kdeps. Install kdeps first:
+You need no Go and no administrator rights. The script downloads the program for your computer, checks it, and installs [kdeps](https://github.com/kdeps/kdeps) too when it is missing, because loop runs its agent with kdeps.
+
+**macOS and Linux**
 
 ```bash
-brew install kdeps/tap/kdeps                                                    # macOS or Linux
-curl -LsSf https://raw.githubusercontent.com/kdeps/kdeps/main/install.sh | sh   # or the install script
-irm https://raw.githubusercontent.com/kdeps/kdeps/main/install.ps1 | iex        # Windows PowerShell
+curl -LsSf https://raw.githubusercontent.com/kdeps/loop/main/install.sh | sh
 ```
 
-Then loop:
+It installs into `~/.local/bin`. `LOOP_BIN_DIR` names another folder, `LOOP_VERSION=v0.1.0` another release, and `LOOP_NO_KDEPS=1` leaves kdeps alone.
 
-```bash
-go install github.com/kdeps/loop@latest
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/kdeps/loop/main/install.ps1 | iex
 ```
 
-Or take a program from the [releases](https://github.com/kdeps/loop/releases). The Windows zip has two programs: `loop.exe` for the command line, and `loop-window.exe`, which opens the window with a double click.
+It installs `loop.exe` (the command line) and `loop-window.exe` (the window) into `%LocalAppData%\Programs\loop`, adds that folder to your PATH, and adds loop to the Start menu.
 
-`loop doctor` checks that loop finds kdeps.
+**By hand:** take the file for your computer from the [releases](https://github.com/kdeps/loop/releases), unpack it, and put `loop` in a folder of your PATH.
+
+**With Go:** `go install github.com/kdeps/loop@latest`
+
+Run the script again to update. `loop doctor` checks that loop finds kdeps.
 
 ## Use it
 
