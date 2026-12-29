@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,27 +20,59 @@ import (
 )
 
 // terminal reads lines with editing, history and completion.
-type terminal struct{ rl *readline.Instance }
+type terminal struct {
+	rl *readline.Instance
+	// pastes says that the terminal marks pasted text for loop.
+	pastes bool
+}
 
 // NewTerminal gives a line reader on the terminal of the user. It keeps the
-// lines of earlier chats in home. Close it when done.
-func NewTerminal(home string) (LineReader, io.Closer, error) {
+// lines of earlier chats in home, and the text of a large paste in the
+// state of the workspace. words are more words that Tab completes, such as
+// the names of skills. Close it when done.
+func NewTerminal(home string, ws *agent.Workspace, words ...string) (LineReader, io.Closer, error) {
 	var items []readline.PrefixCompleterInterface
-	for _, name := range CommandNames() {
+	for _, name := range append(CommandNames(), words...) {
 		items = append(items, readline.PcItem(name))
 	}
-	rl, err := readline.NewEx(&readline.Config{
+	cfg := &readline.Config{
 		HistoryFile:       filepath.Join(home, "history"),
 		HistoryLimit:      2000,
 		HistorySearchFold: true,
 		AutoComplete:      readline.NewPrefixCompleter(items...),
 		InterruptPrompt:   "^C",
 		EOFPrompt:         "",
-	})
+	}
+	// The line editor reads the keys of a Windows console in its own way,
+	// so loop takes pastes out of the keys on the other systems only.
+	pastes := ws != nil && runtime.GOOS != "windows" && readline.DefaultIsTerminal()
+	if pastes {
+		store := pastesOf(ws)
+		store.clean(time.Now())
+		cfg.Stdin = newPasteReader(os.Stdin, store.save)
+	}
+	rl, err := readline.NewEx(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
-	return &terminal{rl}, rl, nil
+	t := &terminal{rl: rl, pastes: pastes}
+	if pastes {
+		_, _ = io.WriteString(os.Stdout, pasteOn)
+	}
+	return t, t, nil
+}
+
+// Close gives the terminal back as it was.
+func (t *terminal) Close() error {
+	if t.pastes {
+		_, _ = io.WriteString(os.Stdout, pasteOff)
+	}
+	return t.rl.Close()
+}
+
+// pastesOf is where loop keeps the pastes of a workspace.
+func pastesOf(ws *agent.Workspace) pasteStore {
+	return pasteStore{dir: filepath.Join(ws.StateDir, "pastes")}
 }
 
 func (t *terminal) Readline() (string, error) {

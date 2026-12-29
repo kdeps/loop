@@ -264,7 +264,11 @@ func openWindow(ctx context.Context, stderr io.Writer, home, dir string, cfg con
 
 // chat runs the prompt of loop on the terminal.
 func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer, resume bool) (int, error) {
-	in, closer, err := repl.NewTerminal(home)
+	var words []string
+	for _, skill := range ws.Skills(cfg) {
+		words = append(words, "/"+skill.Name)
+	}
+	in, closer, err := repl.NewTerminal(home, ws, words...)
 	if err != nil {
 		return 1, err
 	}

@@ -32,6 +32,13 @@ chat:
     maxRounds: {{ .MaxRounds }}
     session: "{{ "{{ get('session') }}" }}"
     memory: {{ .Memory }}
+{{- if .Skills }}
+  tools:
+    skills:
+{{- range .Skills }}
+      - {{ . | yaml }}
+{{- end }}
+{{- end }}
 {{- if .Judges }}
   guardrails:
     judges: auto

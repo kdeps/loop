@@ -31,7 +31,9 @@ var fileRef = regexp.MustCompile(`(^|\s)@([^\s@]+)`)
 // A picture or a document (PDF, Word, Excel, PowerPoint) is not put in the
 // text: its path is in files, and kdeps gives it to the model. notes says
 // what was put in, attached and left out.
-func expandRefs(message, dir string) (expanded string, files, notes []string) {
+//
+// @paste:<id> is a paste that loop kept in pastes: its text goes in its place.
+func expandRefs(message, dir string, pastes pasteStore) (expanded string, files, notes []string) {
 	expanded = fileRef.ReplaceAllStringFunc(message, func(match string) string {
 		lead := ""
 		if !strings.HasPrefix(match, "@") {
@@ -39,6 +41,16 @@ func expandRefs(message, dir string) (expanded string, files, notes []string) {
 		}
 		name := strings.TrimRight(strings.TrimPrefix(match, "@"), ".,;:!?)")
 		tail := strings.TrimPrefix(match, "@"+name)
+		if id, ok := strings.CutPrefix(name, pasteRef); ok {
+			text, found := pastes.load(id)
+			if !found {
+				notes = append(notes, fmt.Sprintf("@%s: loop does not have this paste any more", name))
+				return lead + match
+			}
+			block, note := pasteBlock(text)
+			notes = append(notes, note)
+			return lead + block + tail
+		}
 		path := name
 		if strings.HasPrefix(path, "~/") {
 			if home, err := os.UserHomeDir(); err == nil {

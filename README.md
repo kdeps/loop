@@ -82,10 +82,13 @@ The test expects a 401, and the handler returns a 403 since ...
 | `/copy` | Copies the last answer to the clipboard |
 | `/editor` | Opens `$EDITOR` to write a long request |
 | `/tools`, `/status` | Show the tools, and the folder, model and conversation |
+| `/skills` | Lists the skills that the agent can use |
+| `/<skill> [words]` | Uses that skill for a request, such as `/review the last commit` |
 | `! make test` | Runs a shell command and gives its output to the agent |
 | `!! git status` | Runs a shell command and tells the agent nothing |
 | `@file.txt` in a request | Puts the text of that file in the request |
 | `@shot.png`, `@report.pdf` | Attaches a picture, or a PDF, Word, Excel or PowerPoint file. The model needs to read pictures for a picture |
+| A paste of several lines | Shows as one `@paste:<id>` on the line and goes to the agent as one request. Not on Windows yet |
 | A line that ends with `\` | Goes on in the next line |
 | Ctrl+C | Stops an answer. Two on an empty prompt leave |
 | Tab, Up, Ctrl+R | Completes a command, repeats a line, searches the earlier lines |
@@ -97,6 +100,21 @@ loop keeps one conversation for each folder. The next `loop` in the same folder 
 With `--mode ask` or `/permission ask`, loop asks before each call that changes something: `Run write_file path=new.txt? [y/N]`. Only `y` allows it.
 
 `loop --plain` uses the prompt of kdeps in place of this one.
+
+### Skills
+
+A skill is a markdown file that tells the agent how to do one kind of work. loop finds skills in `~/.kdeps/skills`, in `~/.agents/skills`, in `.kdeps/skills` of the folder, and in the paths of `skills:` in the settings. loop only reads them.
+
+```markdown
+---
+name: review
+description: How to review Go code. Use it when the user asks for a review.
+---
+
+Check the error handling first. ...
+```
+
+Save this as `~/.kdeps/skills/review/SKILL.md`. The agent sees the name and the description of each skill, and reads a skill in full when a request needs it. `/review the last commit` gives the skill to the agent with the request. The terminal and the window both have the skills; the `/<skill>` command is in the terminal.
 
 ### Where loop keeps its files
 
@@ -153,6 +171,7 @@ thinking: ""             # none, minimal, low, medium, high, xhigh or auto. Empt
 contextLength: 0         # context of the model in tokens. 0 leaves it to kdeps
 judges: false            # judges review each answer
 tools: [read_file, edit_file, write_file, list_files, search_local, bash_exec]
+skills: []               # more folders of skills, or single skill files
 instructions: |          # goes to the model with each request
   Use tabs in Go files.
 kdeps: ""                # path of the kdeps program. Or LOOP_KDEPS, --kdeps

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/kdeps/loop/internal/agent"
 	"github.com/kdeps/loop/internal/config"
 	"github.com/kdeps/loop/internal/engine"
+	"github.com/kdeps/loop/internal/skills"
 )
 
 // Backend is a running agent: kdeps, or a stand-in for a test.
@@ -93,6 +95,8 @@ type REPL struct {
 	ws      *agent.Workspace
 	backend Backend
 	last    string // the last answer, for /copy
+	// skillRoots are the places with skills that the running kdeps knows.
+	skillRoots []string
 }
 
 type command struct {
@@ -121,6 +125,7 @@ func commands() []command {
 		{"copy", "", "Copy the last answer to the clipboard", (*REPL).cmdCopy},
 		{"editor", "", "Write the request in your editor", (*REPL).cmdEditor},
 		{"tools", "", "List the tools that the agent can call", (*REPL).cmdTools},
+		{"skills", "", "List the skills that the agent can use; /<skill> [words] uses one", (*REPL).cmdSkills},
 		{"status", "", "Show the folder, the model and the conversation", (*REPL).cmdStatus},
 		{"exit", "", "Leave (also /quit and Ctrl+D)", func(*REPL, string) bool { return true }},
 		{"quit", "", "", func(*REPL, string) bool { return true }},
@@ -227,6 +232,9 @@ func (r *REPL) dispatch(line string) (quit bool) {
 				return c.run(r, strings.TrimSpace(args))
 			}
 		}
+		if r.useSkill(name, strings.TrimSpace(args), line) {
+			return false
+		}
 		// A path such as /etc/hosts in a request is not a command.
 		if strings.ContainsAny(name, "/.") {
 			r.ask(line)
@@ -272,6 +280,7 @@ func (r *REPL) start() error {
 		return err
 	}
 	r.backend = backend
+	r.skillRoots = skills.Roots(r.ws.Skills(r.cfg))
 	return nil
 }
 
@@ -283,14 +292,18 @@ func clip(text string, max int) string {
 }
 
 // ask sends one request to the agent and shows the tool calls and the answer.
-func (r *REPL) ask(message string) {
+func (r *REPL) ask(message string) { r.askAs(message, message) }
+
+// askAs sends a request that the conversation shows as message, and that
+// the agent reads as sent.
+func (r *REPL) askAs(message, sent string) {
 	if r.backend == nil {
 		if err := r.start(); err != nil {
 			r.fail(err.Error())
 			return
 		}
 	}
-	expanded, files, notes := expandRefs(message, r.ws.Dir)
+	expanded, files, notes := expandRefs(sent, r.ws.Dir, pastesOf(r.ws))
 	for _, note := range notes {
 		r.say(r.opts.Style.Dim("  " + note))
 	}
@@ -511,6 +524,47 @@ func (r *REPL) cmdTools(string) bool {
 	}
 	r.say(strings.Join(r.cfg.Tools, ", "))
 	r.say(r.opts.Style.Dim("Set tools: in " + config.Path(r.opts.Home) + " to change the list."))
+	return false
+}
+
+// cmdSkills lists the skills of the user and of the folder.
+func (r *REPL) cmdSkills(string) bool {
+	list := r.ws.Skills(r.cfg)
+	home, _ := os.UserHomeDir()
+	if len(list) == 0 {
+		r.say("No skills. A skill is a markdown file that tells the agent how to do one kind of work.")
+		r.say(r.opts.Style.Dim("Put one in " + filepath.Join(home, ".kdeps", "skills", "<name>", "SKILL.md") +
+			", or in .kdeps/skills of this folder, with name: and description: at the top."))
+		return false
+	}
+	for _, skill := range list {
+		r.say(fmt.Sprintf("  /%-22s %s", skill.Name, skill.Description))
+	}
+	r.say(r.opts.Style.Dim("/<skill> [words] uses one for a request. The agent also reads one when a request needs it."))
+	// kdeps got the places of the skills when it started: tell it of a new place.
+	if !slices.Equal(skills.Roots(list), r.skillRoots) {
+		if err := r.start(); err != nil {
+			r.fail(err.Error())
+		}
+	}
+	return false
+}
+
+// useSkill sends a request with the text of the skill name. It says no when
+// there is no such skill.
+func (r *REPL) useSkill(name, words, line string) bool {
+	for _, skill := range r.ws.Skills(r.cfg) {
+		if skill.Name != name {
+			continue
+		}
+		sent := fmt.Sprintf("Follow the skill %q for this request. Its files are in the folder %s.\n\n--- skill %s ---\n%s\n--- end of skill %s ---",
+			skill.Name, filepath.Dir(skill.File), skill.Name, skill.Body, skill.Name)
+		if words != "" {
+			sent += "\n\n" + words
+		}
+		r.askAs(line, sent)
+		return true
+	}
 	return false
 }
 
