@@ -49,11 +49,57 @@ Run the script again to update. `loop doctor` checks that loop finds kdeps.
 | `loop "add a test for the parser"` | Run one request, print the answer and leave |
 | `echo "summarize this folder" \| loop` | The same from a pipe. Each line is one request |
 | `loop window` | Open the agent in a window |
+| `loop workspaces` | List the folders that loop has worked on, and where it keeps their files |
 | `loop doctor` | Check that loop can run |
 
-In the terminal chat, `/new` starts a new conversation, `/help` lists the commands, Ctrl+C stops an answer and `/quit` leaves.
+### The chat
+
+```text
+loop> why does the login test fail? see @auth/login_test.go
+  @auth/login_test.go: 84 lines
+  ✓ read_file  3 ms
+  ✓ bash_exec  2.1 s
+
+The test expects a 401, and the handler returns a 403 since ...
+```
+
+| At the prompt | What it does |
+|---|---|
+| `/help` | Lists the commands |
+| `/new`, `/clear` | Starts a new conversation |
+| `/model [name [backend]]` | Shows the model, or changes it for this chat. The conversation goes on |
+| `/model default <name>` | Saves the model that loop starts with |
+| `/permission [mode]` | Shows or sets what the agent may do. loop keeps it |
+| `/session`, `/session load <id>` | Lists the conversations of this folder, continues one |
+| `/history` | Shows this conversation again |
+| `/copy` | Copies the last answer to the clipboard |
+| `/editor` | Opens `$EDITOR` to write a long request |
+| `/tools`, `/status` | Show the tools, and the folder, model and conversation |
+| `! make test` | Runs a shell command and gives its output to the agent |
+| `!! git status` | Runs a shell command and tells the agent nothing |
+| `@file.txt` in a request | Puts the text of that file in the request |
+| A line that ends with `\` | Goes on in the next line |
+| Ctrl+C | Stops an answer. Two on an empty prompt leave |
+| Tab, Up, Ctrl+R | Completes a command, repeats a line, searches the earlier lines |
+
+The answer shows as formatted text: headings, lists and code in color. `NO_COLOR=1` turns the colors off. After an answer that took more than 10 seconds the terminal rings; `LOOP_NOTIFY=off` stops that.
 
 loop keeps one conversation for each folder. The next `loop` in the same folder continues it, in the terminal and in the window. `loop --new` starts another one.
+
+`loop --plain` uses the prompt of kdeps in place of this one. `--mode ask` uses it too, because only that prompt can ask you before a tool call.
+
+### Where loop keeps its files
+
+loop writes nothing into your folder. `loop workspaces` lists each folder that loop has worked on with the place of its files:
+
+```text
+$ loop workspaces
+/home/me/my-project
+  kept in    /home/me/.config/loop/workspaces/my-project-3f9a1c2e
+  last used  2026-12-29 18:31
+```
+
+That place has the workflow that kdeps runs (`terminal/`, `window/`), your chats as loop shows them (`transcripts/`), and `state.json` with the folder and the current conversation. `loop doctor` shows the place for the current folder.
 
 ### The window
 
@@ -107,8 +153,9 @@ kdeps: ""                # path of the kdeps program. Or LOOP_KDEPS, --kdeps
 loop  ->  writes workflow.yaml + resources/agent.yaml for the folder
       ->  starts kdeps run on it, with the folder as the workspace
 
-terminal:  kdeps owns the terminal (prompt, streaming, tool lines, Ctrl+C)
-window:    kdeps serves an API on 127.0.0.1, loop serves the page and passes requests on
+terminal:  kdeps serves an API on 127.0.0.1, loop owns the prompt and passes requests on
+window:    the same API, and loop serves the page
+pipe:      each line goes to kdeps run, the answers come back on stdout
 ```
 
 loop writes the workflow under its settings folder, in `workspaces/<folder>-<hash>/`, on each start. kdeps stores the conversation, the memory notes and the models. To see or change the agent itself, read `internal/agent/templates/`: it is plain kdeps YAML.

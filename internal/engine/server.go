@@ -39,11 +39,7 @@ type Server struct {
 }
 
 // Tool is one finished tool call of the agent.
-type Tool struct {
-	Name string `json:"name"`
-	// Millis is how long the call took.
-	Millis int `json:"millis"`
-}
+type Tool = agent.ToolCall
 
 const keptLines = 30
 

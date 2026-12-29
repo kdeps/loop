@@ -134,7 +134,7 @@ func TestChatStreamsTheAnswerAndKeepsIt(t *testing.T) {
 	if body != want {
 		t.Errorf("stream:\n%s\nwant:\n%s", body, want)
 	}
-	turns := readTranscript(app.ws)
+	turns := app.ws.Turns(app.ws.Session)
 	if len(turns) != 1 || turns[0].Message != "hello" || turns[0].Answer != "Hello there." {
 		t.Errorf("transcript: %+v", turns)
 	}
@@ -154,7 +154,7 @@ func TestChatReportsAFailureOfKdeps(t *testing.T) {
 	if !strings.Contains(body, "event: error") || !strings.Contains(body, "no model configured") {
 		t.Errorf("stream: %s", body)
 	}
-	if turns := readTranscript(app.ws); len(turns) != 1 || turns[0].Error == "" {
+	if turns := app.ws.Turns(app.ws.Session); len(turns) != 1 || turns[0].Error == "" {
 		t.Errorf("transcript: %+v", turns)
 	}
 }
@@ -171,12 +171,12 @@ func TestChatBeforeKdepsIsReady(t *testing.T) {
 
 func TestNewStartsAnEmptyConversation(t *testing.T) {
 	app, page := testApp(t, nil)
-	appendTranscript(app.ws, Turn{Message: "old"})
+	app.ws.AppendTurn(agent.Turn{Message: "old"})
 	old := app.ws.Session
 	if status, _ := call(t, "POST", page.URL+"/api/new", "secret", `{}`); status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	if app.ws.Session == old || len(readTranscript(app.ws)) != 0 {
+	if app.ws.Session == old || len(app.ws.Turns(app.ws.Session)) != 0 {
 		t.Errorf("the conversation did not change")
 	}
 }
@@ -198,11 +198,11 @@ func TestAskStopsWithTheCaller(t *testing.T) {
 		<-r.Context().Done()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	events := make(chan event, 4)
-	go ask(ctx, kdeps, "s", "hello", events)
+	events := make(chan engine.Event, 4)
+	go kdeps.Ask(ctx, "s", "hello", events)
 	<-started
 	cancel()
-	if ev := <-events; ev.name != "error" || ev.text != "Stopped." {
+	if ev := <-events; ev.Name != "error" || ev.Text != "Stopped." {
 		t.Errorf("got %+v", ev)
 	}
 }

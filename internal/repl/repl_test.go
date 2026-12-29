@@ -1,0 +1,253 @@
+package repl
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kdeps/loop/internal/agent"
+	"github.com/kdeps/loop/internal/config"
+	"github.com/kdeps/loop/internal/engine"
+)
+
+// lines is a LineReader that gives fixed lines and then the end.
+type lines struct{ rest []string }
+
+func (l *lines) SetPrompt(string) {}
+func (l *lines) Readline() (string, error) {
+	if len(l.rest) == 0 {
+		return "", io.EOF
+	}
+	line := l.rest[0]
+	l.rest = l.rest[1:]
+	if line == "^C" {
+		return "", ErrInterrupt
+	}
+	return line, nil
+}
+
+// fakeAgent answers each request with its text, and records the requests.
+type fakeAgent struct {
+	asked   []string
+	session []string
+	stopped int
+	answer  func(message string) engine.Event
+	tools   chan engine.Tool
+}
+
+func (f *fakeAgent) Ask(_ context.Context, session, message string, events chan<- engine.Event) {
+	f.asked = append(f.asked, message)
+	f.session = append(f.session, session)
+	events <- engine.Event{Name: "text", Text: "pre"}
+	if f.answer != nil {
+		events <- f.answer(message)
+	} else {
+		events <- engine.Event{Name: "done", Text: "You said: **" + message + "**"}
+	}
+	close(events)
+}
+func (f *fakeAgent) Tools() (<-chan engine.Tool, func()) { return f.tools, func() {} }
+func (f *fakeAgent) Stop()                               { f.stopped++ }
+
+type chat struct {
+	agent   *fakeAgent
+	started []config.Config
+	out     bytes.Buffer
+	opts    Options
+}
+
+func newChat(t *testing.T, input ...string) *chat {
+	t.Helper()
+	home := t.TempDir()
+	ws, err := agent.Open(home, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &chat{agent: &fakeAgent{tools: make(chan engine.Tool, 4)}}
+	c.opts = Options{
+		Home: home, Workspace: ws, Config: config.Default(), Version: "test",
+		In: &lines{rest: input}, Out: &c.out,
+		Start: func(_ *agent.Workspace, cfg config.Config, _ func(string)) (Backend, error) {
+			if cfg.Model == "broken" {
+				return nil, errors.New("kdeps does not know the model broken")
+			}
+			c.started = append(c.started, cfg)
+			return c.agent, nil
+		},
+		Shell: func(_ context.Context, _, line string) (string, error) { return "output of " + line + "\n", nil },
+		Copy:  func(string) error { return nil },
+		Edit:  func(string) (string, error) { return "from the editor\n", nil },
+	}
+	return c
+}
+
+func (c *chat) run(t *testing.T) string {
+	t.Helper()
+	if err := Run(c.opts); err != nil {
+		t.Fatal(err)
+	}
+	return c.out.String()
+}
+
+func TestARequestGetsItsAnswer(t *testing.T) {
+	c := newChat(t, "hello", "", "a line \\", "that goes on")
+	c.agent.tools <- engine.Tool{Name: "list_files", Millis: 12}
+	out := c.run(t)
+	if len(c.agent.asked) != 2 || c.agent.asked[0] != "hello" || c.agent.asked[1] != "a line \nthat goes on" {
+		t.Errorf("asked %q", c.agent.asked)
+	}
+	for _, want := range []string{"You said: hello", "✓ list_files  12 ms"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "pre") {
+		t.Errorf("the preview text must not print:\n%s", out)
+	}
+	turns := c.opts.Workspace.Turns(c.opts.Workspace.Session)
+	if len(turns) != 2 || turns[0].Answer == "" || len(turns[0].Tools) != 1 {
+		t.Errorf("kept turns: %+v", turns)
+	}
+	if c.agent.stopped != 1 {
+		t.Errorf("kdeps must stop when the chat ends, stopped %d times", c.agent.stopped)
+	}
+}
+
+func TestCommands(t *testing.T) {
+	c := newChat(t, "/help", "/status", "/tools", "/nope", "/mod", "/quit", "not reached")
+	out := c.run(t)
+	for _, want := range []string{"/model default <name>", "! <command>", "permission    workspace-write", "read_file, edit_file", "No command /nope.", "Did you mean /model?"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if len(c.agent.asked) != 0 {
+		t.Errorf("a command is not a request: %q", c.agent.asked)
+	}
+}
+
+func TestAPathIsARequestNotACommand(t *testing.T) {
+	c := newChat(t, "/etc/hosts has what in it?")
+	c.run(t)
+	if len(c.agent.asked) != 1 {
+		t.Errorf("asked %q", c.agent.asked)
+	}
+}
+
+func TestNewAndSession(t *testing.T) {
+	c := newChat(t, "first", "/new", "second", "/session")
+	first := c.opts.Workspace.Session
+	out := c.run(t)
+	if c.agent.session[0] != first || c.agent.session[1] == first {
+		t.Errorf("/new must change the conversation: %q", c.agent.session)
+	}
+	if !strings.Contains(out, " 1 turns  first") || !strings.Contains(out, "* "+c.agent.session[1]) {
+		t.Errorf("/session must list both and mark the current one:\n%s", out)
+	}
+
+	again := newChat(t, "/session load "+first, "third", "/history")
+	again.opts.Home, again.opts.Workspace = c.opts.Home, c.opts.Workspace
+	out = again.run(t)
+	if again.agent.session[0] != first {
+		t.Errorf("/session load must go back to the first conversation, got %q", again.agent.session)
+	}
+	if !strings.Contains(out, "loop> first") || !strings.Contains(out, "You said: third") {
+		t.Errorf("/history must show the conversation:\n%s", out)
+	}
+}
+
+func TestModelRestartsKdepsAndKeepsTheOldOneOnFailure(t *testing.T) {
+	c := newChat(t, "/model", "/model qwen3 ollama", "/model broken", "/model default qwen3", "hi")
+	out := c.run(t)
+	if len(c.started) != 3 || c.started[1].Model != "qwen3" || c.started[1].Backend != "ollama" || c.started[2].Model != "qwen3" {
+		t.Errorf("starts: %+v", c.started)
+	}
+	for _, want := range []string{"Model: auto", "The model is now qwen3", "kdeps does not know the model broken", "starts with the model qwen3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if cfg, _ := config.Load(c.opts.Home); cfg.Model != "qwen3" {
+		t.Errorf("/model default must save the model, got %q", cfg.Model)
+	}
+	if len(c.agent.asked) != 1 {
+		t.Errorf("the chat must go on after a failed switch")
+	}
+}
+
+func TestPermissionIsSaved(t *testing.T) {
+	c := newChat(t, "/permission", "/permission read-only", "/permission ask", "/permission yolo")
+	out := c.run(t)
+	if len(c.started) != 2 || c.started[1].Mode != config.ModeReadOnly {
+		t.Errorf("starts: %+v", c.started)
+	}
+	if cfg, _ := config.Load(c.opts.Home); cfg.Mode != config.ModeReadOnly {
+		t.Errorf("the permission must be saved, got %q", cfg.Mode)
+	}
+	for _, want := range []string{"Permission: workspace-write", "--mode ask", `mode "yolo"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestShellLines(t *testing.T) {
+	c := newChat(t, "!! ls", "! make test")
+	out := c.run(t)
+	if !strings.Contains(out, "output of ls") {
+		t.Errorf("the output of the command must show:\n%s", out)
+	}
+	if len(c.agent.asked) != 1 || !strings.Contains(c.agent.asked[0], "make test") || !strings.Contains(c.agent.asked[0], "output of make test") {
+		t.Errorf("! tells the agent, !! does not: %q", c.agent.asked)
+	}
+}
+
+func TestFileRefsEditorAndCopy(t *testing.T) {
+	c := newChat(t, "explain @notes.txt", "/editor", "/copy")
+	os.WriteFile(filepath.Join(c.opts.Workspace.Dir, "notes.txt"), []byte("remember the milk\n"), 0o600)
+	copied := ""
+	c.opts.Copy = func(text string) error { copied = text; return nil }
+	c.run(t)
+	if !strings.Contains(c.agent.asked[0], "remember the milk") || c.agent.asked[1] != "from the editor" {
+		t.Errorf("asked %q", c.agent.asked)
+	}
+	if copied != "You said: **from the editor**" {
+		t.Errorf("copied %q", copied)
+	}
+	// The kept turn has what the user typed, not the text of the file.
+	if turns := c.opts.Workspace.Turns(c.opts.Workspace.Session); turns[0].Message != "explain @notes.txt" {
+		t.Errorf("kept %q", turns[0].Message)
+	}
+}
+
+func TestAnErrorOfTheAgentKeepsTheChat(t *testing.T) {
+	c := newChat(t, "one", "two")
+	c.agent.answer = func(string) engine.Event {
+		return engine.Event{Name: "error", Text: "no model configured for backend openai"}
+	}
+	out := c.run(t)
+	if len(c.agent.asked) != 2 || !strings.Contains(out, "/model NAME") {
+		t.Errorf("asked %d, output:\n%s", len(c.agent.asked), out)
+	}
+}
+
+func TestTwoInterruptsLeave(t *testing.T) {
+	c := newChat(t, "^C", "hello", "^C", "^C", "not reached")
+	out := c.run(t)
+	if len(c.agent.asked) != 1 || !strings.Contains(out, "Press Ctrl+C again") {
+		t.Errorf("asked %q:\n%s", c.agent.asked, out)
+	}
+}
+
+func TestAFailedStartIsAnError(t *testing.T) {
+	c := newChat(t)
+	c.opts.Config.Model = "broken"
+	if err := Run(c.opts); err == nil {
+		t.Fatal("want the error of kdeps")
+	}
+}

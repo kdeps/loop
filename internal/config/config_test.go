@@ -64,3 +64,30 @@ func TestEmptyFileIsDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSetKeepsTheRestOfTheFile(t *testing.T) {
+	home := t.TempDir()
+	if err := Set(home, "model", "first"); err != nil {
+		t.Fatal(err)
+	}
+	file := "# my settings\nmodel: first # the model\ntools: [read_file]\n"
+	if err := os.WriteFile(Path(home), []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, "model", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, "mode", "read-only"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(Path(home))
+	for _, want := range []string{"# my settings", "model: second # the model", "tools: [read_file]", "mode: read-only"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the file lacks %q:\n%s", want, data)
+		}
+	}
+	cfg, err := Load(home)
+	if err != nil || cfg.Model != "second" || cfg.Mode != ModeReadOnly {
+		t.Errorf("load: %+v %v", cfg, err)
+	}
+}

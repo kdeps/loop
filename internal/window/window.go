@@ -4,8 +4,6 @@
 package window
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -326,7 +324,7 @@ func (a *App) handleHistory(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	ws := a.ws
 	a.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"session": ws.Session, "turns": readTranscript(ws)})
+	writeJSON(w, http.StatusOK, map[string]any{"session": ws.Session, "turns": ws.Turns(ws.Session)})
 }
 
 // handleAlive is open for as long as a page is. loop counts the pages to
@@ -452,11 +450,11 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flush(w)
 
-	turn := Turn{Message: message}
-	events := make(chan event, 16)
+	turn := agent.Turn{Message: message}
+	events := make(chan engine.Event, 16)
 	// When the page leaves or stops the answer, the context ends the call to
 	// kdeps, and kdeps stops the run.
-	go ask(r.Context(), server, ws.Session, message, events)
+	go server.Ask(r.Context(), ws.Session, message, events)
 	tools, unsubscribe := server.Tools()
 	defer unsubscribe()
 
@@ -469,7 +467,7 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			switch ev.name {
+			switch ev.Name {
 			case "done":
 				// Tool lines can come a moment after the answer.
 				for drained := false; !drained; {
@@ -481,127 +479,24 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 						drained = true
 					}
 				}
-				turn.Answer = ev.text
-				appendTranscript(ws, turn)
-				send(w, "done", map[string]string{"text": ev.text})
+				turn.Answer = ev.Text
+				ws.AppendTurn(turn)
+				send(w, "done", map[string]string{"text": ev.Text})
 				return
 			case "error":
 				if r.Context().Err() != nil {
 					turn.Stopped = true
 				} else {
-					turn.Error = ev.text
+					turn.Error = ev.Text
 				}
-				appendTranscript(ws, turn)
-				send(w, "error", map[string]string{"message": ev.text})
+				ws.AppendTurn(turn)
+				send(w, "error", map[string]string{"message": ev.Text})
 				return
 			default:
-				send(w, ev.name, map[string]string{"text": ev.text})
+				send(w, ev.Name, map[string]string{"text": ev.Text})
 			}
 		}
 	}
-}
-
-// event is one step of an answer: text (a piece of it), restart (forget the
-// pieces so far), done (the whole answer) or error.
-type event struct{ name, text string }
-
-// ask sends one message to kdeps and turns its answer into events. It
-// closes events after done or error.
-func ask(ctx context.Context, server *engine.Server, session, message string, events chan<- event) {
-	defer close(events)
-	fail := func(text string) { events <- event{"error", text} }
-
-	payload, _ := json.Marshal(map[string]string{"message": message, "session": session})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, bytes.NewReader(payload))
-	if err != nil {
-		fail(err.Error())
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+server.Token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	// No timeout: a turn of the agent can take many minutes. The context ends it.
-	resp, err := (&http.Client{Transport: engine.Transport()}).Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			fail("Stopped.")
-			return
-		}
-		fail("kdeps did not answer: " + err.Error())
-		return
-	}
-	defer resp.Body.Close()
-
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		events <- answerEvent(data)
-		return
-	}
-	reader := bufio.NewReaderSize(resp.Body, 64*1024)
-	var name string
-	var data strings.Builder
-	for {
-		line, err := reader.ReadString('\n')
-		line = strings.TrimRight(line, "\r\n")
-		switch {
-		case strings.HasPrefix(line, "event:"):
-			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		case strings.HasPrefix(line, "data:"):
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		case line == "" && name != "":
-			switch name {
-			case "text", "restart":
-				var piece struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal([]byte(data.String()), &piece)
-				events <- event{name, piece.Text}
-			case "done", "error":
-				events <- answerEvent([]byte(data.String()))
-				return
-			}
-			name = ""
-			data.Reset()
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				fail("Stopped.")
-			} else {
-				fail("kdeps ended the answer early.")
-			}
-			return
-		}
-	}
-}
-
-// answerEvent reads the JSON answer of kdeps: the reply of the chat, or the
-// message of the error.
-func answerEvent(data []byte) event {
-	var answer struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"data"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Meta struct {
-			RequestID string `json:"requestID"`
-		} `json:"meta"`
-	}
-	if err := json.Unmarshal(data, &answer); err != nil {
-		return event{"error", "kdeps gave an answer that loop cannot read."}
-	}
-	if !answer.Success {
-		text := answer.Error.Message
-		if text == "" {
-			text = "kdeps could not answer."
-		}
-		return event{"error", text}
-	}
-	return event{"done", answer.Data.Message.Content}
 }
 
 func send(w http.ResponseWriter, name string, payload any) {
@@ -638,51 +533,6 @@ func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
 		return false
 	}
 	return true
-}
-
-// Turn is one request with its answer, as the page shows it again later.
-type Turn struct {
-	Message string        `json:"message"`
-	Answer  string        `json:"answer,omitempty"`
-	Tools   []engine.Tool `json:"tools,omitempty"`
-	Error   string        `json:"error,omitempty"`
-	Stopped bool          `json:"stopped,omitempty"`
-}
-
-func transcriptPath(ws *agent.Workspace) string {
-	return filepath.Join(ws.StateDir, "transcripts", ws.Session+".jsonl")
-}
-
-// appendTranscript keeps a turn for the page. The model reads the
-// conversation that kdeps stores, not this file.
-func appendTranscript(ws *agent.Workspace, turn Turn) {
-	path := transcriptPath(ws)
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
-	}
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	if data, err := json.Marshal(turn); err == nil {
-		_, _ = file.Write(append(data, '\n'))
-	}
-}
-
-func readTranscript(ws *agent.Workspace) []Turn {
-	turns := []Turn{}
-	data, err := os.ReadFile(transcriptPath(ws))
-	if err != nil {
-		return turns
-	}
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		var turn Turn
-		if len(line) > 0 && json.Unmarshal(line, &turn) == nil {
-			turns = append(turns, turn)
-		}
-	}
-	return turns
 }
 
 const keptFolders = 8

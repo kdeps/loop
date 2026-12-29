@@ -148,3 +148,58 @@ func readYAML(t *testing.T, path string, into any) {
 		t.Fatalf("%s is not valid YAML: %v\n%s", path, err, data)
 	}
 }
+
+func TestNothingIsWrittenInTheFolderOfTheUser(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	ws, err := Open(home, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []Variant{Terminal, Window} {
+		path, err := ws.Write(variant, Options{Config: config.Default(), Port: 4242})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(path, home) {
+			t.Errorf("%s: the workflow is at %s, outside the folder of loop", variant, path)
+		}
+	}
+	ws.AppendTurn(Turn{Message: "hi", Answer: "hello"})
+	if err := ws.NewSession(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("loop wrote %d files into the folder of the user, the first is %s", len(entries), entries[0].Name())
+	}
+}
+
+func TestListNamesTheFolderOfEachStoredWorkflow(t *testing.T) {
+	home, a, b := t.TempDir(), t.TempDir(), t.TempDir()
+	first, _ := Open(home, a)
+	if _, err := Open(home, b); err != nil {
+		t.Fatal(err)
+	}
+	stored := List(home)
+	if len(stored) != 2 {
+		t.Fatalf("want 2 folders, got %+v", stored)
+	}
+	found := false
+	for _, item := range stored {
+		if item.Folder == first.Dir && item.StateDir == first.StateDir && item.Session == first.Session && !item.Gone {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the list lacks %s: %+v", first.Dir, stored)
+	}
+	os.RemoveAll(b)
+	gone := 0
+	for _, item := range List(home) {
+		if item.Gone {
+			gone++
+		}
+	}
+	if gone != 1 {
+		t.Errorf("a removed folder must be marked, got %d", gone)
+	}
+}

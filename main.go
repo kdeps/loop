@@ -19,6 +19,7 @@ import (
 	"github.com/kdeps/loop/internal/agent"
 	"github.com/kdeps/loop/internal/config"
 	"github.com/kdeps/loop/internal/engine"
+	"github.com/kdeps/loop/internal/repl"
 	"github.com/kdeps/loop/internal/window"
 )
 
@@ -33,6 +34,8 @@ Usage:
   echo "a request" | loop      the same, from a pipe: each line is one request
   loop window [flags] [folder] open the agent in a window
   loop doctor                  check that loop can run
+  loop workspaces              list the folders that loop has worked on, with
+                               the place of the workflow and chats of each
   loop version                 print the version
 
 Flags:
@@ -44,6 +47,7 @@ Flags:
       --max-rounds n    model calls for one request (default 40)
       --new             start a new conversation in place of the last one
       --kdeps path      the kdeps program to use
+      --plain           use the prompt of kdeps in place of the one of loop
       --verbose         show the step logs of kdeps
 
 Flags of loop window:
@@ -51,8 +55,11 @@ Flags of loop window:
       --no-open         print the address and open no window
       --stay            keep running after the window closes
 
-In the chat, /new starts a new conversation, /help lists the commands,
-Ctrl+C stops an answer and /quit leaves.
+In the chat, /help lists the commands, such as /model, /session and
+/permission. Ctrl+C stops an answer and Ctrl+D leaves.
+
+loop writes nothing into your folder. The workflow that kdeps runs and your
+conversations are under %s
 
 Settings: %s
 The agent runs with kdeps: https://github.com/kdeps/kdeps
@@ -66,6 +73,7 @@ type flags struct {
 	dir, model, backend, mode, kdeps string
 	maxRounds, port                  int
 	fresh, verbose, noOpen, stay     bool
+	plain                            bool
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -80,7 +88,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	command := ""
 	if len(args) > 0 {
 		switch args[0] {
-		case "window", "ui", "doctor", "version", "help":
+		case "window", "ui", "doctor", "workspaces", "version", "help":
 			command, args = args[0], args[1:]
 		}
 	}
@@ -109,11 +117,12 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	fs.IntVar(&f.port, "port", 0, "")
 	fs.BoolVar(&f.fresh, "new", false, "")
 	fs.BoolVar(&f.verbose, "verbose", false, "")
+	fs.BoolVar(&f.plain, "plain", false, "")
 	fs.BoolVar(&f.noOpen, "no-open", false, "")
 	fs.BoolVar(&f.stay, "stay", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stdout, usage, config.Path(home))
+			fmt.Fprintf(stdout, usage, filepath.Join(home, "workspaces"), config.Path(home))
 			return 0
 		}
 		fmt.Fprintf(stderr, "loop: %v\nRun loop help for the flags.\n", err)
@@ -123,11 +132,13 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 
 	switch command {
 	case "help":
-		fmt.Fprintf(stdout, usage, config.Path(home))
+		fmt.Fprintf(stdout, usage, filepath.Join(home, "workspaces"), config.Path(home))
 		return 0
 	case "version":
 		fmt.Fprintln(stdout, "loop", version)
 		return 0
+	case "workspaces":
+		return workspaces(stdout, home)
 	}
 
 	cfg, err := config.Load(home)
@@ -213,8 +224,14 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		if cfg.Mode == config.ModeFull {
 			fmt.Fprintln(stderr, "The agent can change files outside this folder and run any command without asking (--mode full).")
 		}
-		fmt.Fprintf(stderr, "loop %s  %s  model %s  %s\n\n", version, ws.Dir, cfg.Model, cfg.Mode)
-		code, err = engine.Chat(ctx, kdeps, workflow, ws, cfg, f.verbose)
+		fmt.Fprintf(stderr, "loop %s  %s  model %s  %s\n", version, ws.Dir, cfg.Model, cfg.Mode)
+		// Only the prompt of kdeps can ask before a tool call.
+		if f.plain || cfg.Mode == config.ModeAsk {
+			fmt.Fprintln(stderr)
+			code, err = engine.Chat(ctx, kdeps, workflow, ws, cfg, f.verbose)
+			break
+		}
+		code, err = chat(home, ws, cfg, stdout)
 	}
 	if err != nil {
 		return fail(stderr, err)
@@ -243,6 +260,44 @@ func openWindow(ctx context.Context, stderr io.Writer, home, dir string, cfg con
 	return 0
 }
 
+// chat runs the prompt of loop on the terminal.
+func chat(home string, ws *agent.Workspace, cfg config.Config, stdout io.Writer) (int, error) {
+	in, closer, err := repl.NewTerminal(home)
+	if err != nil {
+		return 1, err
+	}
+	defer closer.Close()
+	err = repl.Run(repl.Options{
+		Home: home, Workspace: ws, Config: cfg, Version: version,
+		Start: repl.StartKdeps(engine.Find),
+		In:    in, Out: stdout,
+		Style: repl.Style{Color: repl.ColorTerminal(os.Stdout)},
+		Bell:  os.Getenv("LOOP_NOTIFY") != "off",
+	})
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// workspaces lists the folders that loop has state for.
+func workspaces(out io.Writer, home string) int {
+	stored := agent.List(home)
+	if len(stored) == 0 {
+		fmt.Fprintf(out, "loop has not worked on a folder yet. It keeps its files under %s\n", filepath.Join(home, "workspaces"))
+		return 0
+	}
+	for _, item := range stored {
+		note := ""
+		if item.Gone {
+			note = "  (the folder is gone)"
+		}
+		fmt.Fprintf(out, "%s%s\n  kept in    %s\n  last used  %s\n", item.Folder, note, item.StateDir, item.Used.Local().Format("2006-01-02 15:04"))
+	}
+	fmt.Fprintln(out, "\nEach has the workflow that kdeps runs (terminal/, window/) and the chats (transcripts/).")
+	return 0
+}
+
 // doctor says what loop would use, and what is missing.
 func doctor(ctx context.Context, out io.Writer, home, dir string, cfg config.Config) int {
 	fmt.Fprintf(out, "loop      %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
@@ -255,8 +310,8 @@ func doctor(ctx context.Context, out io.Writer, home, dir string, cfg config.Con
 		fmt.Fprintf(out, " on %s", cfg.Backend)
 	}
 	fmt.Fprintf(out, "\nmode      %s\ntools     %s\n", cfg.Mode, strings.Join(cfg.Tools, ", "))
-	if abs, err := filepath.Abs(dir); err == nil {
-		fmt.Fprintf(out, "folder    %s\n", abs)
+	if ws, err := agent.Open(home, dir); err == nil {
+		fmt.Fprintf(out, "folder    %s\nkept in   %s\n", ws.Dir, ws.StateDir)
 	}
 	kdeps, err := engine.Find(cfg)
 	if err != nil {
