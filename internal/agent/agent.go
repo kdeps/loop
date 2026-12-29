@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -89,7 +90,8 @@ func Open(home, dir string) (*Workspace, error) {
 	if w.Session == "" {
 		return w, w.NewSession()
 	}
-	return w, nil
+	// Writing the state again records the folder and the time of this use.
+	return w, w.saveState()
 }
 
 func (w *Workspace) statePath() string { return filepath.Join(w.StateDir, "state.json") }
@@ -101,6 +103,10 @@ func (w *Workspace) NewSession() error {
 		return err
 	}
 	w.Session = time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix)
+	return w.saveState()
+}
+
+func (w *Workspace) saveState() error {
 	data, err := json.MarshalIndent(state{Workspace: w.Dir, Session: w.Session}, "", "  ")
 	if err != nil {
 		return err
@@ -226,4 +232,45 @@ func writeFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// Stored is the state that loop keeps for one folder.
+type Stored struct {
+	// Folder is the folder of the user.
+	Folder string
+	// StateDir holds the written workflows and the kept conversations.
+	StateDir string
+	Session  string
+	// Used is when loop last wrote the state.
+	Used time.Time
+	// Gone says that the folder is not there any more.
+	Gone bool
+}
+
+// List gives every folder that loop has state for in home, the last used first.
+func List(home string) []Stored {
+	root := filepath.Join(home, "workspaces")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var stored []Stored
+	for _, entry := range entries {
+		dir := filepath.Join(root, entry.Name())
+		data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		var st state
+		if err != nil || json.Unmarshal(data, &st) != nil || st.Workspace == "" {
+			continue
+		}
+		item := Stored{Folder: st.Workspace, StateDir: dir, Session: st.Session}
+		if info, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
+			item.Used = info.ModTime()
+		}
+		if info, err := os.Stat(st.Workspace); err != nil || !info.IsDir() {
+			item.Gone = true
+		}
+		stored = append(stored, item)
+	}
+	sort.Slice(stored, func(i, j int) bool { return stored[i].Used.After(stored[j].Used) })
+	return stored
 }
