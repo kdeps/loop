@@ -29,6 +29,12 @@ type Backend interface {
 	Ask(ctx context.Context, session, message string, files []string, events chan<- engine.Event)
 	// Tools gives the tool calls that finish from now on.
 	Tools() (<-chan engine.Tool, func())
+	// Approvals gives the tool calls that start to wait for the user.
+	Approvals() (<-chan engine.Approval, func())
+	// Question is what to ask the user about a waiting call.
+	Question(ctx context.Context, id string) string
+	// Answer allows or refuses a waiting call.
+	Answer(ctx context.Context, id string, allow bool) error
 	Stop()
 }
 
@@ -103,7 +109,7 @@ func commands() []command {
 		{"model", "[name [backend]]", "Change the model for this chat. No name lists models to pick from", (*REPL).cmdModel},
 		{"model list", "[words]", "List the local models, or those that match the words", nil},
 		{"model default", "<name>", "Save the model that loop starts with", nil},
-		{"permission", "[read-only|workspace-write|full]", "Show or set what the agent may do; loop keeps it", (*REPL).cmdPermission},
+		{"permission", "[read-only|ask|workspace-write|full]", "Show or set what the agent may do; loop keeps it", (*REPL).cmdPermission},
 		{"thinking", "[none|minimal|low|medium|high|xhigh|auto]", "Show or set how much the model reasons; loop keeps it", (*REPL).cmdThinking},
 		{"context", "[size|auto]", "Show or set the context of the model, such as 32k; loop keeps it", (*REPL).cmdContext},
 		{"judges", "[on|off]", "Show or set the review of each answer by judges; loop keeps it", (*REPL).cmdJudges},
@@ -299,6 +305,8 @@ func (r *REPL) ask(message string) {
 	events := make(chan engine.Event, 16)
 	tools, unsubscribe := r.backend.Tools()
 	defer unsubscribe()
+	approvals, unask := r.backend.Approvals()
+	defer unask()
 	go r.backend.Ask(ctx, r.ws.Session, expanded, files, events)
 
 	turn := agent.Turn{Message: message}
@@ -334,6 +342,9 @@ func (r *REPL) ask(message string) {
 			}
 		case tool := <-tools:
 			showTool(tool)
+		case approval := <-approvals:
+			clear()
+			r.approve(ctx, approval)
 		case ev, open := <-events:
 			if !open {
 				clear()
@@ -384,6 +395,27 @@ func (r *REPL) ask(message string) {
 				preview = ""
 			}
 		}
+	}
+}
+
+// approve asks the user about a tool call that waits, and tells kdeps the
+// answer. Only y and yes allow the call: Enter, Ctrl+C and the end of the
+// input refuse it.
+func (r *REPL) approve(ctx context.Context, approval engine.Approval) {
+	text := r.backend.Question(ctx, approval.ID)
+	if text == "" {
+		text = "Run " + approval.Tool + "?"
+	}
+	r.opts.In.SetPrompt(r.opts.Style.Bold(control.ReplaceAllString(text, "")) + " [y/N] ")
+	line, err := r.opts.In.Readline()
+	answer := strings.ToLower(strings.TrimSpace(line))
+	allow := err == nil && (answer == "y" || answer == "yes")
+	if err := r.backend.Answer(ctx, approval.ID, allow); err != nil {
+		r.fail(err.Error())
+		return
+	}
+	if !allow {
+		r.say(r.opts.Style.Dim("  Refused."))
 	}
 }
 
@@ -641,14 +673,10 @@ func (r *REPL) cmdModel(args string) bool {
 func (r *REPL) cmdPermission(args string) bool {
 	if args == "" {
 		r.say("Permission: " + r.cfg.Mode)
-		r.say(r.opts.Style.Dim("read-only reads and searches. workspace-write also changes files and runs commands. full calls every tool."))
+		r.say(r.opts.Style.Dim("read-only reads and searches. ask asks you before each call that changes something. workspace-write changes files and runs commands. full calls every tool."))
 		return false
 	}
 	mode := config.NormalMode(args)
-	if mode == config.ModeAsk {
-		r.fail("This chat cannot ask before a tool call yet. Start loop with --mode ask for the prompt of kdeps, which can.")
-		return false
-	}
 	next := r.cfg
 	next.Mode = mode
 	if !r.restart(next) {

@@ -43,7 +43,8 @@ Flags:
       --model name      model, as kdeps names it (default auto: kdeps chooses)
       --backend name    kdeps backend, such as ollama, anthropic or openai
       --mode mode       what the agent may do without asking:
-                        read-only, ask, workspace-write (default) or full
+                        read-only, ask (asks before each change),
+                        workspace-write (default) or full
       --max-rounds n    model calls for one request (default 40)
       --new             start a new conversation in place of the last one
       --resume          pick an earlier conversation of this folder to continue
@@ -227,8 +228,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "The agent can change files outside this folder and run any command without asking (--mode full).")
 		}
 		fmt.Fprintf(stderr, "loop %s  %s  model %s  %s\n", version, ws.Dir, cfg.Model, cfg.Mode)
-		// Only the prompt of kdeps can ask before a tool call.
-		if f.plain || cfg.Mode == config.ModeAsk {
+		if f.plain {
 			fmt.Fprintln(stderr)
 			code, err = engine.Chat(ctx, kdeps, workflow, ws, cfg, f.verbose)
 			break
