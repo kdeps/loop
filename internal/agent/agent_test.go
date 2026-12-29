@@ -210,3 +210,50 @@ func TestListNamesTheFolderOfEachStoredWorkflow(t *testing.T) {
 		t.Errorf("a removed folder must be marked, got %d", gone)
 	}
 }
+
+func TestWriteSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := t.TempDir()
+	ws, err := Open(t.TempDir(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		path, err := ws.Write(Terminal, Options{Config: config.Default()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "resources", "agent.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	// kdeps refuses a place with no skills, so loop names none.
+	if text := read(); strings.Contains(text, "skills:") {
+		t.Errorf("skills without a skill:\n%s", text)
+	}
+	root := filepath.Join(dir, ".kdeps", "skills")
+	if err := os.MkdirAll(filepath.Join(root, "review"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "review", "SKILL.md"), []byte("Check errors.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text := read()
+	var doc struct {
+		Chat struct {
+			Tools struct {
+				Skills []string `yaml:"skills"`
+			} `yaml:"tools"`
+		} `yaml:"chat"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Chat.Tools.Skills) != 1 || doc.Chat.Tools.Skills[0] != ws.Skills(config.Default())[0].Root {
+		t.Errorf("skills %q in:\n%s", doc.Chat.Tools.Skills, text)
+	}
+}

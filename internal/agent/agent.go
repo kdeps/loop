@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kdeps/loop/internal/config"
+	"github.com/kdeps/loop/internal/skills"
 )
 
 //go:embed templates/*
@@ -137,6 +138,13 @@ func workflowName(abs string) string {
 	return "loop-" + base + "-" + hex.EncodeToString(sum[:4])
 }
 
+// Skills are the skills that the agent can use in this folder: those of the
+// user, those of the project, and those of the settings.
+func (w *Workspace) Skills(cfg config.Config) []skills.Skill {
+	home, _ := os.UserHomeDir()
+	return skills.Find(skills.Dirs(home, w.Dir, cfg.Skills))
+}
+
 // Options are the values of one written workflow.
 type Options struct {
 	Config config.Config
@@ -154,6 +162,7 @@ type values struct {
 	Thinking                 string
 	ContextLength            int
 	Judges                   bool
+	Skills                   []string
 }
 
 // Write writes the workflow of a variant and returns the path of its
@@ -168,6 +177,7 @@ func (w *Workspace) Write(variant Variant, opts Options) (string, error) {
 		Streaming:    variant == Window,
 		Instructions: strings.TrimSpace(cfg.Instructions),
 		Thinking:     cfg.Thinking, ContextLength: cfg.ContextLength, Judges: cfg.Judges,
+		Skills: skills.Roots(w.Skills(cfg)),
 	}
 	system, err := render("system.txt", v)
 	if err != nil {

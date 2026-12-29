@@ -35,12 +35,12 @@ func TestExpandRefs(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0, 1, 2}, 0o600)
 
 	os.WriteFile(filepath.Join(dir, "shot.PNG"), []byte{0x89, 'P', 'N', 'G'}, 0o600)
-	got, files, notes := expandRefs("see @shot.PNG.", dir)
+	got, files, notes := expandRefs("see @shot.PNG.", dir, pasteStore{})
 	if got != "see shot.PNG." || len(files) != 1 || files[0] != filepath.Join(dir, "shot.PNG") || !strings.Contains(notes[0], "attached") {
 		t.Errorf("a picture is attached, not put in the text: %q %q %q", got, files, notes)
 	}
 
-	got, files, notes = expandRefs("explain @a.txt, and mail joel@example.com about @missing and @bin.dat", dir)
+	got, files, notes = expandRefs("explain @a.txt, and mail joel@example.com about @missing and @bin.dat", dir, pasteStore{})
 	if len(files) != 0 {
 		t.Errorf("no file to attach here: %q", files)
 	}

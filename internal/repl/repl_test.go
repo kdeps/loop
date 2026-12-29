@@ -380,3 +380,46 @@ func TestAToolCallThatWaitsAsksTheUser(t *testing.T) {
 		}
 	}
 }
+
+func TestSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c := newChat(t, "/skills", "/review the last commit", "/nosuch")
+	skill := filepath.Join(c.opts.Workspace.Dir, ".kdeps", "skills", "review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("---\ndescription: How to review.\n---\nCheck errors first.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := c.run(t)
+	if !strings.Contains(out, "/review") || !strings.Contains(out, "How to review.") {
+		t.Errorf("/skills does not list the skill:\n%s", out)
+	}
+	if len(c.agent.asked) != 1 {
+		t.Fatalf("asked %q", c.agent.asked)
+	}
+	sent := c.agent.asked[0]
+	for _, want := range []string{`Follow the skill "review"`, filepath.Dir(skill), "Check errors first.", "the last commit"} {
+		if !strings.Contains(sent, want) {
+			t.Errorf("the request has no %q:\n%s", want, sent)
+		}
+	}
+	if turns := c.opts.Workspace.Turns(c.opts.Workspace.Session); len(turns) != 1 || turns[0].Message != "/review the last commit" {
+		t.Errorf("turns %+v", turns)
+	}
+	if !strings.Contains(out, "No command /nosuch") {
+		t.Errorf("no error for /nosuch:\n%s", out)
+	}
+}
+
+func TestNoSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c := newChat(t, "/skills")
+	if out := c.run(t); !strings.Contains(out, "No skills.") || len(c.started) != 1 {
+		t.Errorf("out:\n%s\nstarted %d", out, len(c.started))
+	}
+}
