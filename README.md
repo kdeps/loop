@@ -67,10 +67,17 @@ The test expects a 401, and the handler returns a 403 since ...
 |---|---|
 | `/help` | Lists the commands |
 | `/new`, `/clear` | Starts a new conversation |
-| `/model [name [backend]]` | Shows the model, or changes it for this chat. The conversation goes on |
+| `/model` | Lists the local models, the most used first. Pick one by its number, or type a name |
+| `/model <name> [backend]` | Changes the model for this chat. The conversation goes on |
+| `/model list [words]` | Lists the local models that match the words, with every size |
 | `/model default <name>` | Saves the model that loop starts with |
 | `/permission [mode]` | Shows or sets what the agent may do. loop keeps it |
-| `/session`, `/session load <id>` | Lists the conversations of this folder, continues one |
+| `/thinking [mode]` | Shows or sets how much the model reasons: `none` to `xhigh`, or `auto`. loop keeps it |
+| `/context [size]` | Shows or sets the context of the model, such as `32k`. loop keeps it |
+| `/judges [on\|off]` | Judges review each answer before it shows. loop keeps it |
+| `/memory` | Shows what the agent remembers about this folder. `show NAME` and `search WORDS` too |
+| `/session` | Lists the conversations of this folder. Pick one by its number to continue it |
+| `/session list`, `/session load <id>` | Lists them, continues one by its id |
 | `/history` | Shows this conversation again |
 | `/copy` | Copies the last answer to the clipboard |
 | `/editor` | Opens `$EDITOR` to write a long request |
@@ -78,13 +85,14 @@ The test expects a 401, and the handler returns a 403 since ...
 | `! make test` | Runs a shell command and gives its output to the agent |
 | `!! git status` | Runs a shell command and tells the agent nothing |
 | `@file.txt` in a request | Puts the text of that file in the request |
+| `@shot.png`, `@report.pdf` | Attaches a picture, or a PDF, Word, Excel or PowerPoint file. The model needs to read pictures for a picture |
 | A line that ends with `\` | Goes on in the next line |
 | Ctrl+C | Stops an answer. Two on an empty prompt leave |
 | Tab, Up, Ctrl+R | Completes a command, repeats a line, searches the earlier lines |
 
-The answer shows as formatted text: headings, lists and code in color. `NO_COLOR=1` turns the colors off. After an answer that took more than 10 seconds the terminal rings; `LOOP_NOTIFY=off` stops that.
+While the agent works, one line shows the time and the last words that the model wrote. The answer then shows as formatted text: headings, lists and code in color. `NO_COLOR=1` turns the colors off. After an answer that took more than 10 seconds the terminal rings; `LOOP_NOTIFY=off` stops that.
 
-loop keeps one conversation for each folder. The next `loop` in the same folder continues it, in the terminal and in the window. `loop --new` starts another one.
+loop keeps one conversation for each folder. The next `loop` in the same folder continues it, in the terminal and in the window. `loop --new` starts another one, and `loop --resume` lets you pick an earlier one.
 
 `loop --plain` uses the prompt of kdeps in place of this one. `--mode ask` uses it too, because only that prompt can ask you before a tool call.
 
@@ -109,7 +117,7 @@ The page answers only on `127.0.0.1`, and only to the window that loop opened: e
 
 ## Choose the model
 
-By default loop asks kdeps to choose (`auto`): the best model of your kdeps settings, or the best one that is installed. To get a local model that can call tools, run `kdeps model ministral3` one time.
+By default loop asks kdeps to choose (`auto`): the best model of your kdeps settings, or the best one that is installed. For a local model that can call tools, start with `loop --model ministral3`: kdeps downloads it (3.2 GB) the first time.
 
 ```bash
 loop --model ministral3
@@ -139,6 +147,9 @@ backend: ""              # or LOOP_BACKEND, --backend. Empty uses the backend of
 mode: workspace-write    # or LOOP_MODE, --mode
 maxRounds: 40            # model calls for one request. Or LOOP_MAX_ROUNDS, --max-rounds
 memory: true             # keep facts about a folder for later conversations
+thinking: ""             # none, minimal, low, medium, high, xhigh or auto. Empty leaves it to kdeps
+contextLength: 0         # context of the model in tokens. 0 leaves it to kdeps
+judges: false            # judges review each answer
 tools: [read_file, edit_file, write_file, list_files, search_local, bash_exec]
 instructions: |          # goes to the model with each request
   Use tabs in Go files.

@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chzyer/readline"
@@ -107,4 +110,61 @@ func StartKdeps(findKdeps func(config.Config) (string, error)) func(*agent.Works
 		}
 		return server, nil
 	}
+}
+
+// KdepsModels gives the function that lists the local models that kdeps
+// can download and run, the most downloaded first.
+func KdepsModels(findKdeps func() (string, error)) func() ([]Model, error) {
+	return func() ([]Model, error) {
+		kdeps, err := findKdeps()
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		out, err := engine.Output(ctx, kdeps, "llamafile", "list")
+		if err != nil {
+			return nil, err
+		}
+		return parseModels(out), nil
+	}
+}
+
+// parseModels reads the table of kdeps llamafile list: TYPE, ALIAS, PARAMS,
+// QUANT, SIZE with its unit, DOWNLOADS, URL. It gives the most downloaded
+// first. A name with a colon is one of several sizes of the same model.
+func parseModels(table string) []Model {
+	type row struct {
+		model     Model
+		downloads float64
+	}
+	var rows []row
+	seen := map[string]bool{}
+	for _, line := range strings.Split(table, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 8 || f[0] == "TYPE" || strings.HasPrefix(f[0], "-") || seen[f[1]] {
+			continue
+		}
+		seen[f[1]] = true
+		rows = append(rows, row{Model{Name: f[1], About: f[2] + " parameters, " + f[4] + " " + f[5]}, count(f[6])})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].downloads > rows[j].downloads })
+	models := make([]Model, len(rows))
+	for i, r := range rows {
+		models[i] = r.model
+	}
+	return models
+}
+
+// count reads a number such as 4k or 1.2M.
+func count(text string) float64 {
+	scale := 1.0
+	switch {
+	case strings.HasSuffix(text, "k"):
+		scale = 1e3
+	case strings.HasSuffix(text, "M"):
+		scale = 1e6
+	}
+	n, _ := strconv.ParseFloat(strings.TrimRight(text, "kM"), 64)
+	return n * scale
 }
