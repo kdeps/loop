@@ -1,0 +1,217 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kdeps/loop/internal/agent"
+	"github.com/kdeps/loop/internal/config"
+)
+
+// Server is a kdeps that serves the agent of one workspace as an HTTP API on
+// this computer.
+type Server struct {
+	// URL is the address of the chat route.
+	URL string
+	// Token is what a caller sends as its bearer token. Only loop has it.
+	Token string
+
+	base string
+	cmd  *exec.Cmd
+	done chan struct{} // closed when kdeps has ended
+
+	mu    sync.Mutex
+	lines []string // the last lines that kdeps printed
+	subs  map[chan Tool]struct{}
+}
+
+// Tool is one finished tool call of the agent.
+type Tool struct {
+	Name string `json:"name"`
+	// Millis is how long the call took.
+	Millis int `json:"millis"`
+}
+
+const keptLines = 30
+
+// FreePort gives a port on this computer that nothing listens on.
+func FreePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// Start starts kdeps on a workflow of the Window variant that listens on
+// port. It returns at once: Ready waits until kdeps answers.
+func Start(bin, workflow string, ws *agent.Workspace, cfg config.Config, port int) (*Server, error) {
+	secret := make([]byte, 24)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	s := &Server{
+		URL: base + "/api/v1/chat", Token: hex.EncodeToString(secret),
+		base: base, done: make(chan struct{}), subs: map[chan Tool]struct{}{},
+	}
+	// The command has no context: Stop ends it, with the processes it started.
+	cmd := exec.Command(bin, "run", workflow)
+	cmd.Dir = ws.Dir
+	cmd.Env = Env(ws, cfg, "KDEPS_API_AUTH_TOKEN="+s.Token)
+	hideWindow(cmd)
+	ownGroup(cmd)
+	cmd.WaitDelay = 2 * time.Second // do not wait for a grandchild that keeps the output open
+	out, in := io.Pipe()
+	cmd.Stdout, cmd.Stderr = in, in
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start kdeps: %w", err)
+	}
+	s.cmd = cmd
+	go s.read(out)
+	go func() {
+		_ = cmd.Wait()
+		in.Close()
+		close(s.done)
+	}()
+	return s, nil
+}
+
+// toolLine matches the fields that kdeps logs under "Tool call completed".
+var toolLine = regexp.MustCompile(`\btool: "([^"]+)"\s+duration_ms: (\d+)`)
+
+// read keeps the last lines of kdeps and tells the subscribers about each
+// finished tool call.
+func (s *Server) read(out io.Reader) {
+	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		s.mu.Lock()
+		s.lines = append(s.lines, line)
+		if len(s.lines) > keptLines {
+			s.lines = s.lines[len(s.lines)-keptLines:]
+		}
+		if m := toolLine.FindStringSubmatch(line); m != nil {
+			millis, _ := strconv.Atoi(m[2])
+			for sub := range s.subs {
+				select {
+				case sub <- Tool{Name: m[1], Millis: millis}:
+				default: // a reader that is behind misses a line, kdeps never waits
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
+	// Drain what a too long line left, so that kdeps never blocks on its output.
+	_, _ = io.Copy(io.Discard, out)
+}
+
+// Tools gives the tool calls that finish from now on. Call the returned
+// function when done.
+func (s *Server) Tools() (<-chan Tool, func()) {
+	ch := make(chan Tool, 64)
+	s.mu.Lock()
+	if s.subs == nil {
+		s.subs = map[chan Tool]struct{}{}
+	}
+	s.subs[ch] = struct{}{}
+	s.mu.Unlock()
+	return ch, func() {
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
+	}
+}
+
+// LastLine is the last thing that kdeps printed, such as the progress of a
+// model download.
+func (s *Server) LastLine() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lines) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(s.lines[len(s.lines)-1])
+}
+
+// Output is the last lines that kdeps printed.
+func (s *Server) Output() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.lines, "\n")
+}
+
+// Ended says that kdeps is not running any more.
+func (s *Server) Ended() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Ready waits until kdeps answers on its port. The first start can take
+// long, because kdeps downloads the model then. It fails when kdeps ends
+// first, with what kdeps said.
+func (s *Server) Ready(ctx context.Context) error {
+	client := &http.Client{Timeout: 2 * time.Second, Transport: Transport()}
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.base+"/health", nil)
+		if err != nil {
+			return err
+		}
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.done:
+			return errors.New("kdeps stopped:\n" + string(lastErrors([]byte(s.Output()))))
+		case <-tick.C:
+		}
+	}
+}
+
+// Stop ends kdeps and the processes that it started.
+func (s *Server) Stop() {
+	terminate(s.cmd)
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		kill(s.cmd)
+		<-s.done
+	}
+}
+
+// Transport is an HTTP transport for calls to kdeps on this computer. It
+// uses no proxy, also when the environment names one.
+func Transport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}

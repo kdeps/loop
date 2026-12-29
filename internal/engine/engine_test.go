@@ -1,0 +1,52 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kdeps/loop/internal/agent"
+	"github.com/kdeps/loop/internal/config"
+)
+
+func TestEnvSetsTheFolderAndTheMode(t *testing.T) {
+	ws := &agent.Workspace{Dir: "/work/app"}
+	cfg := config.Default()
+	env := strings.Join(Env(ws, cfg, "A=b"), "\n")
+	for _, want := range []string{"KDEPS_WORKSPACE_ROOT=/work/app", "KDEPS_PERMISSION_MODE=workspace-write", "A=b"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("the environment lacks %s", want)
+		}
+	}
+}
+
+func TestLastErrors(t *testing.T) {
+	got := string(lastErrors([]byte("[1/5] Parsing\n  Loaded\nError: no model\nError: 1 line failed\n")))
+	if got != "Error: no model\nError: 1 line failed\n" {
+		t.Errorf("got %q", got)
+	}
+	long := strings.Repeat("line\n", 40)
+	if n := strings.Count(string(lastErrors([]byte(long))), "\n"); n != 15 {
+		t.Errorf("want the last 15 lines, got %d", n)
+	}
+}
+
+func TestToolLine(t *testing.T) {
+	m := toolLine.FindStringSubmatch(`  tool: "list_files"  duration_ms: 33  request_id: "3ec2"`)
+	if m == nil || m[1] != "list_files" || m[2] != "33" {
+		t.Fatalf("got %v", m)
+	}
+	if toolLine.MatchString(`  actionID: "agent"  duration_ms: 60`) {
+		t.Fatal("a line of a step is not a tool call")
+	}
+}
+
+func TestFindNamesTheInstallCommand(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := Find(config.Default())
+	if err == nil || !strings.Contains(err.Error(), "install") {
+		t.Fatalf("want an error with the install command, got %v", err)
+	}
+	if !strings.Contains(InstallHint("windows"), "install.ps1") {
+		t.Fatal("the hint for Windows names the PowerShell script")
+	}
+}

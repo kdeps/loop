@@ -1,0 +1,25 @@
+# Written by loop on each start. Do not edit: change ~/.config/loop/config.yaml or the flags of loop.
+actionId: agent
+name: loop
+
+chat:
+  model:
+    name: {{ .Model | yaml }}
+{{- if .Backend }}
+    backend: {{ .Backend | yaml }}
+{{- end }}
+{{- if .Streaming }}
+    streaming: true
+{{- end }}
+  context:
+    prompt: "{{ "{{ get('message') }}" }}"
+    scenario:
+      - role: system
+        prompt: {{ .System | yaml }}
+  loop:
+{{- if .Tools }}
+    tools: [{{ join .Tools ", " }}]
+{{- end }}
+    maxRounds: {{ .MaxRounds }}
+    session: "{{ "{{ get('session') }}" }}"
+    memory: {{ .Memory }}
