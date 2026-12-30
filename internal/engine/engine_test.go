@@ -67,3 +67,30 @@ func TestApprovalLineAndQuestion(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestExplainAddsTheLoggedCause(t *testing.T) {
+	s := &Server{}
+	s.total = 3
+	s.lines = []string{
+		`10:13:27.758 [ERROR] workflow execution failed`,
+		`  error: "resource execution failed for agent: no model \"x\" configured"  path: "/api/v1/chat"  request_id: "abc"  next: "run again"`,
+		`  error: "another request"  request_id: "other"`,
+	}
+	ev, id := answerEvent([]byte(`{"success":false,"error":{"message":"Step agent failed"},"meta":{"requestID":"abc"}}`))
+	if got := s.explain(0, ev, id); got.Name != "error" || got.Text != `Step agent failed: no model "x" configured` {
+		t.Errorf("got %+v", got)
+	}
+	// No line for the request: the message of kdeps stays.
+	if got := s.explain(3, Event{"error", "Internal server error"}, "unknown"); got.Text != "Internal server error" {
+		t.Errorf("got %+v", got)
+	}
+	// A panic has no request id: the error logged after the request began.
+	s.lines = append(s.lines, `  error: "runtime error: index out of range"  stack: "..."`)
+	s.total++
+	if got := s.explain(3, Event{"error", "Internal server error"}, ""); got.Text != "Internal server error: runtime error: index out of range" {
+		t.Errorf("got %+v", got)
+	}
+	if got := s.explain(0, Event{"done", "fine"}, "abc"); got.Text != "fine" {
+		t.Errorf("got %+v", got)
+	}
+}

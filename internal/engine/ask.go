@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Event is one step of an answer: text (a piece of it), restart (forget the
@@ -26,6 +29,9 @@ func (s *Server) Ask(ctx context.Context, session, message string, files []strin
 		body["files"] = files
 	}
 	payload, _ := json.Marshal(body)
+	s.mu.Lock()
+	before := s.total
+	s.mu.Unlock()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(payload))
 	if err != nil {
 		fail(err.Error())
@@ -48,7 +54,8 @@ func (s *Server) Ask(ctx context.Context, session, message string, files []strin
 
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		events <- answerEvent(data)
+		ev, id := answerEvent(data)
+		events <- s.explain(before, ev, id)
 		return
 	}
 	reader := bufio.NewReaderSize(resp.Body, 64*1024)
@@ -71,7 +78,8 @@ func (s *Server) Ask(ctx context.Context, session, message string, files []strin
 				_ = json.Unmarshal([]byte(data.String()), &piece)
 				events <- Event{name, piece.Text}
 			case "done", "error":
-				events <- answerEvent([]byte(data.String()))
+				ev, id := answerEvent([]byte(data.String()))
+				events <- s.explain(before, ev, id)
 				return
 			}
 			name = ""
@@ -90,7 +98,7 @@ func (s *Server) Ask(ctx context.Context, session, message string, files []strin
 
 // answerEvent reads the JSON answer of kdeps: the reply of the chat, or the
 // message of the error.
-func answerEvent(data []byte) Event {
+func answerEvent(data []byte) (Event, string) {
 	var answer struct {
 		Success bool `json:"success"`
 		Data    struct {
@@ -106,14 +114,67 @@ func answerEvent(data []byte) Event {
 		} `json:"meta"`
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
-		return Event{"error", "kdeps gave an answer that loop cannot read."}
+		return Event{"error", "kdeps gave an answer that loop cannot read."}, ""
 	}
 	if !answer.Success {
 		text := answer.Error.Message
 		if text == "" {
 			text = "kdeps could not answer."
 		}
-		return Event{"error", text}
+		return Event{"error", text}, answer.Meta.RequestID
 	}
-	return Event{"done", answer.Data.Message.Content}
+	return Event{"done", answer.Data.Message.Content}, ""
+}
+
+// errorField matches the cause that kdeps logs with a failed request.
+var errorField = regexp.MustCompile(`\berror: "((?:[^"\\]|\\.)*)"`)
+
+// explain adds the cause of a failed request to its error. The API of
+// kdeps answers only "Step agent failed" or "Internal server error"; the
+// cause is in what kdeps logs, on a line with the id of the request.
+// A panic in kdeps has no such id: then the cause is the last error that
+// kdeps logged after line before, the count of lines when the request began.
+func (s *Server) explain(before int, ev Event, requestID string) Event {
+	if ev.Name != "error" {
+		return ev
+	}
+	// The log line can come a moment after the answer.
+	for range 10 {
+		if cause := s.cause(before, requestID); cause != "" {
+			if !strings.Contains(ev.Text, cause) {
+				ev.Text = strings.TrimRight(ev.Text, ".") + ": " + cause
+			}
+			return ev
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	return ev
+}
+
+// cause is the last error that kdeps logged for a request, or else the
+// last error that it logged after line before.
+func (s *Server) cause(before int, requestID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// lines holds only the last lines: first is the index of line before.
+	first := max(len(s.lines)-(s.total-before), 0)
+	other := ""
+	for i := len(s.lines) - 1; i >= 0; i-- {
+		m := errorField.FindStringSubmatch(s.lines[i])
+		if m == nil {
+			continue
+		}
+		text, err := strconv.Unquote(`"` + m[1] + `"`)
+		if err != nil {
+			text = m[1]
+		}
+		text = strings.TrimPrefix(text, "resource execution failed for agent: ")
+		if requestID != "" && strings.Contains(s.lines[i], `request_id: "`+requestID+`"`) {
+			return text
+		}
+		if other == "" && i >= first && !strings.Contains(s.lines[i], "request_id: ") {
+			other = text
+		}
+	}
+	return other
 }

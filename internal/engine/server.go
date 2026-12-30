@@ -36,6 +36,7 @@ type Server struct {
 
 	mu    sync.Mutex
 	lines []string // the last lines that kdeps printed
+	total int      // how many lines kdeps has printed
 	subs  map[chan Tool]struct{}
 	asks  map[chan Approval]struct{}
 }
@@ -118,6 +119,7 @@ func (s *Server) read(out io.Reader) {
 		}
 		s.mu.Lock()
 		s.lines = append(s.lines, line)
+		s.total++
 		if len(s.lines) > keptLines {
 			s.lines = s.lines[len(s.lines)-keptLines:]
 		}
