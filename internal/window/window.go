@@ -546,6 +546,9 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 					turn.Error = ev.Text
 				}
 				ws.AppendTurn(turn)
+				if strings.Contains(ev.Text, "no model configured") {
+					ev.Text += "\n\nName a model: start loop with --model ministral3 (a local model, which kdeps downloads the first time), or set model: in the settings file."
+				}
 				send(w, "error", map[string]string{"message": ev.Text})
 				return
 			default:
