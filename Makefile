@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test lint windows
+.PHONY: build test lint windows snapshot
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o loop .
@@ -19,3 +19,7 @@ lint:
 windows:
 	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/loop.exe .
 	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS) -H=windowsgui" -o dist/loop-window.exe .
+
+# Every download of a release, in dist/, without a tag and without publishing.
+snapshot:
+	TAP_TOKEN= AUR_KEY= WINGET_TOKEN= goreleaser release --snapshot --clean --skip=sign,sbom

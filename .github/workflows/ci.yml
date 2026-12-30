@@ -53,3 +53,32 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+
+  # The release configuration builds every download without publishing, so
+  # a mistake in .goreleaser.yaml shows here and not on a tag.
+  release-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build a snapshot with GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=sign,sbom
+        env:
+          TAP_TOKEN: ""
+          AUR_KEY: ""
+          WINGET_TOKEN: ""
+      - name: Check the names that the install scripts download
+        run: |
+          for name in loop_linux_amd64.tar.gz loop_linux_arm64.tar.gz loop_darwin_amd64.tar.gz loop_darwin_arm64.tar.gz loop_windows_amd64.zip loop_windows_arm64.zip; do
+            grep -q "  $name\$" dist/checksums.txt || { echo "checksums.txt does not name $name"; exit 1; }
+            test -f "dist/$name"
+          done
+          unzip -l dist/loop_windows_amd64.zip | grep -q loop-window.exe

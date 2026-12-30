@@ -3,49 +3,86 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # GitHub starts no workflow for a tag on a commit whose message carries a
+  # skip-CI marker. Run this by hand from main, with that tag, to release it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (e.g. v0.2.0)
+        required: true
 
 permissions:
   contents: write
+  id-token: write # keyless cosign signing (Sigstore OIDC)
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  # A red test stops the release here, before GoReleaser publishes anything.
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: Test
         run: go test ./...
       - name: Check the install script
-        run: sh -n install.sh
-      - name: Build
+        if: runner.os != 'Windows'
+        run: sh scripts/test-install.sh
+
+  release:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # loop has no C code, so one Linux runner builds for Linux, macOS and
+      # Windows, on amd64 and arm64.
+      - name: Install syft (SBOM)
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Install cosign (signing)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Release with GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --clean
         env:
-          VERSION: ${{ github.ref_name }}
-          CGO_ENABLED: "0"
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          # Empty when the secret is not set: the entry is then skipped.
+          TAP_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          AUR_KEY: ${{ secrets.AUR_KEY }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+
+      # The download of a private repository needs a login, so this check
+      # runs only once the repository is public.
+      - name: Install the release the way users do
+        if: ${{ !github.event.repository.private }}
+        env:
+          LOOP_VERSION: ${{ inputs.tag || github.ref_name }}
+          LOOP_NO_KDEPS: "1"
         run: |
-          set -euo pipefail
-          flags="-s -w -X main.version=${VERSION}"
-          mkdir -p dist
-          # The file names have no version, so that the install scripts can
-          # take them from releases/latest/download.
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os="${target%/*}"; arch="${target#*/}"
-            stage="stage/${os}_${arch}"
-            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop" .
-            tar -C "$stage" -czf "dist/loop_${os}_${arch}.tar.gz" loop
-          done
-          # loop.exe is the command line program. loop-window.exe is the same
-          # program with no console: a double click opens the window.
-          for arch in amd64 arm64; do
-            stage="stage/windows_${arch}"
-            GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$stage/loop.exe" .
-            GOOS=windows GOARCH="$arch" go build -trimpath -ldflags "$flags -H=windowsgui" -o "$stage/loop-window.exe" .
-            (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/loop_windows_${arch}.zip" loop.exe loop-window.exe)
-          done
-          (cd dist && sha256sum * > checksums.txt)
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes
+          LOOP_BIN_DIR="$RUNNER_TEMP/loop-bin" sh install.sh
+          "$RUNNER_TEMP/loop-bin/loop" version | tee /dev/stderr | grep -q "$LOOP_VERSION"

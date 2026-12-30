@@ -1,0 +1,184 @@
+version: 2
+
+project_name: loop
+
+builds:
+  # The command line program, for every system.
+  - id: loop
+    binary: loop
+    main: ./
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath, -buildvcs=false]
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+  # The same program with no console: a double click opens the window.
+  - id: loop-window
+    binary: loop-window
+    main: ./
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath, -buildvcs=false]
+    ldflags:
+      - -s -w -H=windowsgui -X main.version={{ .Tag }}
+
+# install.sh and install.ps1 download these names from
+# releases/latest/download, so the names have no version:
+# loop_linux_amd64.tar.gz, loop_darwin_arm64.tar.gz, loop_windows_amd64.zip.
+archives:
+  - id: default
+    ids: [loop, loop-window]
+    # The Windows archive has loop-window.exe too.
+    allow_different_binary_count: true
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  make_latest: true
+  prerelease: false
+
+# SPDX SBOM for each archive (syft).
+sboms:
+  - artifacts: archive
+
+# Keyless cosign signature over the checksum file (Sigstore OIDC through the
+# id-token permission of the workflow). Verify with:
+#   cosign verify-blob --new-bundle-format \
+#     --bundle checksums.txt.cosign.bundle \
+#     --certificate-identity-regexp 'github.com/kdeps/loop' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     checksums.txt
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.cosign.bundle"
+    output: true
+    args:
+      - sign-blob
+      - --new-bundle-format
+      - --bundle=${signature}
+      - ${artifact}
+      - --yes
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+nfpms:
+  - id: loop-pkg
+    package_name: kdeps-loop
+    ids: [loop]
+    homepage: https://github.com/kdeps/loop
+    maintainer: Kdeps <noreply@kdeps.com>
+    description: "A coding agent for the terminal and a window, on kdeps"
+    vendor: Kdeps
+    license: Apache-2.0
+    formats: [deb, rpm, apk, archlinux]
+
+# Homebrew, Scoop, winget and AUR publish only when their credentials are
+# secrets of this repository. Without a secret the workflow passes an empty
+# string and the entry is skipped.
+#   RELEASE_TOKEN: a token that can push to kdeps/homebrew-tap and kdeps/scoop-bucket
+#   WINGET_TOKEN:  a token that can push to kdeps/winget-pkgs and open pull
+#                  requests on microsoft/winget-pkgs
+#   AUR_KEY:       the ssh private key of the AUR maintainer
+brews:
+  - name: loop
+    ids: [default]
+    skip_upload: "{{ if .Env.TAP_TOKEN }}false{{ else }}true{{ end }}"
+    directory: Formula
+    commit_author:
+      name: kdeps-release
+      email: noreply@kdeps.com
+    commit_msg_template: "Brew formula update for {{ .ProjectName }} version {{ .Tag }}"
+    homepage: "https://github.com/kdeps/loop"
+    description: "A coding agent for the terminal and a window, on kdeps"
+    license: Apache-2.0
+    dependencies:
+      - name: kdeps
+    test: |
+      system "#{bin}/loop", "version"
+    repository:
+      owner: kdeps
+      name: homebrew-tap
+      token: "{{ .Env.TAP_TOKEN }}"
+
+scoops:
+  - name: loop
+    ids: [default]
+    skip_upload: "{{ if .Env.TAP_TOKEN }}false{{ else }}true{{ end }}"
+    directory: bucket
+    homepage: "https://github.com/kdeps/loop"
+    description: "A coding agent for the terminal and a window, on kdeps"
+    license: Apache-2.0
+    depends: [kdeps]
+    shortcuts:
+      - ["loop-window.exe", "loop"]
+    commit_author:
+      name: kdeps-release
+      email: noreply@kdeps.com
+    commit_msg_template: "Scoop update for {{ .ProjectName }} version {{ .Tag }}"
+    repository:
+      owner: kdeps
+      name: scoop-bucket
+      token: "{{ .Env.TAP_TOKEN }}"
+
+aurs:
+  - name: kdeps-loop-bin
+    ids: [default]
+    skip_upload: "{{ if .Env.AUR_KEY }}false{{ else }}true{{ end }}"
+    homepage: "https://github.com/kdeps/loop"
+    description: "A coding agent for the terminal and a window, on kdeps"
+    license: Apache-2.0
+    maintainers:
+      - "Kdeps <noreply@kdeps.com>"
+    private_key: "{{ .Env.AUR_KEY }}"
+    git_url: "ssh://aur@aur.archlinux.org/kdeps-loop-bin.git"
+    package: |-
+      install -Dm755 "./loop" "${pkgdir}/usr/bin/loop"
+    commit_author:
+      name: kdeps-release
+      email: noreply@kdeps.com
+    commit_msg_template: "kdeps-loop-bin {{ .Tag }}"
+
+winget:
+  - name: loop
+    ids: [default]
+    skip_upload: "{{ if .Env.WINGET_TOKEN }}false{{ else }}true{{ end }}"
+    package_identifier: Kdeps.Loop
+    publisher: Kdeps
+    publisher_url: https://kdeps.com
+    short_description: "A coding agent for the terminal and a window, on kdeps"
+    license: Apache-2.0
+    homepage: https://github.com/kdeps/loop
+    commit_author:
+      name: kdeps-release
+      email: noreply@kdeps.com
+    repository:
+      owner: kdeps
+      name: winget-pkgs
+      branch: "loop-{{ .Version }}"
+      token: "{{ .Env.WINGET_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
