@@ -200,7 +200,7 @@ make test
 make windows   # dist/loop.exe and dist/loop-window.exe
 ```
 
-A tag `v*` builds the release for Linux, macOS and Windows.
+A tag `v*` starts the release: [GoReleaser](https://goreleaser.com) builds loop for Linux, macOS and Windows, on amd64 and arm64, with `.deb`, `.rpm`, `.apk` and Arch packages, an SBOM for each archive and a signed `checksums.txt`. The archive names have no version (`loop_linux_amd64.tar.gz`), because the install scripts download them from the latest release. Homebrew, Scoop, winget and AUR are published when their secrets are set: `RELEASE_TOKEN` (push to `kdeps/homebrew-tap` and `kdeps/scoop-bucket`), `WINGET_TOKEN` and `AUR_KEY`. `make snapshot` builds the same files into `dist/` without a release.
 
 ## License
 
