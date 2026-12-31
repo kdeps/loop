@@ -123,8 +123,16 @@ func Ask(ctx context.Context, bin, workflow string, ws *agent.Workspace, cfg con
 			_, _ = io.WriteString(stderr, "Name a model, such as: loop --model ministral3 (a local model, which kdeps downloads the first time)\n")
 		}
 	}
+	if code == 0 && bytes.Contains(progress.Bytes(), []byte("runs on pybot")) {
+		_, _ = io.WriteString(stderr, NoModelNote+"\n")
+	}
 	return code, err
 }
+
+// NoModelNote tells the user that the answer is not from a real model.
+const NoModelNote = "No model is set, so this answer is from PyBot, the rule-based chatbot of kdeps. It cannot read or change files.\n" +
+	"Name a model, such as: loop --model qwen3.5:4b (a local model that calls tools; kdeps downloads 3.9 GB the first time).\n" +
+	"A cloud model works by its name too, with its key in the settings of kdeps."
 
 // lastErrors is what kdeps said about a failure: from the first line that
 // starts with "Error" on, or the last lines when there is none.

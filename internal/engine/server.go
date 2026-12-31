@@ -37,8 +37,13 @@ type Server struct {
 	mu    sync.Mutex
 	lines []string // the last lines that kdeps printed
 	total int      // how many lines kdeps has printed
-	subs  map[chan Tool]struct{}
-	asks  map[chan Approval]struct{}
+	// noModel says that kdeps found no model for "auto": it answers with
+	// PyBot, its rule-based chatbot, which cannot call tools.
+	noModel bool
+	// modelProblem is why kdeps could not start the model of the settings.
+	modelProblem string
+	subs         map[chan Tool]struct{}
+	asks         map[chan Approval]struct{}
 }
 
 // Approval is a tool call that waits until a person allows it.
@@ -120,6 +125,11 @@ func (s *Server) read(out io.Reader) {
 		s.mu.Lock()
 		s.lines = append(s.lines, line)
 		s.total++
+		if strings.Contains(line, "did not start: model auto:") || strings.Contains(line, "runs on pybot") {
+			s.noModel = true
+		} else if m := notStarted.FindStringSubmatch(line); m != nil && s.modelProblem == "" {
+			s.modelProblem = m[1]
+		}
 		if len(s.lines) > keptLines {
 			s.lines = s.lines[len(s.lines)-keptLines:]
 		}
@@ -220,6 +230,28 @@ func (s *Server) Answer(ctx context.Context, id string, allow bool) error {
 		return fmt.Errorf("kdeps %s %s: %w", verb, id, err)
 	}
 	return nil
+}
+
+// notStarted matches what kdeps prints when it cannot start a model.
+var notStarted = regexp.MustCompile(`^\s*- \S+ did not start: (.+)$`)
+
+// ModelProblem is why kdeps could not start the model that the settings
+// name, such as a failed download. Empty when the model started, or when
+// kdeps starts it with the first request.
+func (s *Server) ModelProblem() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.modelProblem
+}
+
+// NoModel says that kdeps found no model to run: the settings name none
+// ("auto"), and kdeps has no key of a provider and no model of its own to
+// choose. kdeps then answers with PyBot, a rule-based chatbot that cannot
+// read or change files.
+func (s *Server) NoModel() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noModel
 }
 
 // LastLine is the last thing that kdeps printed, such as the progress of a

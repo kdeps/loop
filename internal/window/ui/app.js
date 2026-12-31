@@ -290,7 +290,7 @@ async function refresh() {
   folderButton.title = state.workspace + '\nClick to change the folder';
   document.title = state.workspace.split(/[\\/]/).filter(Boolean).pop() + ' - loop';
   meta.textContent = [state.model, state.mode].filter(Boolean).join('  \u00b7  ');
-  if (state.engine === 'ready') showStatus('');
+  if (state.engine === 'ready') showStatus(state.notice || '');
   else if (state.engine === 'failed') showStatus(state.detail, true);
   else showStatus('Starting kdeps' + (state.detail ? ': ' + state.detail : '...'));
   updateSend();

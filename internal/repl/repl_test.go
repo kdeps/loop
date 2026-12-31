@@ -43,7 +43,10 @@ type fakeAgent struct {
 	asks    chan engine.Approval
 	answers []string
 	release chan struct{} // when set, Ask waits for an answer first
+	noModel bool
 }
+
+func (f *fakeAgent) NoModel() bool { return f.noModel }
 
 func (f *fakeAgent) Ask(_ context.Context, session, message string, files []string, events chan<- engine.Event) {
 	f.asked = append(f.asked, message)
@@ -421,5 +424,44 @@ func TestNoSkills(t *testing.T) {
 	c := newChat(t, "/skills")
 	if out := c.run(t); !strings.Contains(out, "No skills.") || len(c.started) != 1 {
 		t.Errorf("out:\n%s\nstarted %d", out, len(c.started))
+	}
+}
+
+func TestFirstRunAsksForAModel(t *testing.T) {
+	c := newChat(t, "1", "hello")
+	c.agent.noModel = true
+	out := c.run(t)
+	if !strings.Contains(out, "loop has no model yet") || !strings.Contains(out, "qwen3.5:4b") {
+		t.Errorf("no question:\n%s", out)
+	}
+	if len(c.started) != 2 || c.started[1].Model != "qwen3.5:4b" {
+		t.Fatalf("started %+v", c.started)
+	}
+	if cfg, err := config.Load(c.opts.Home); err != nil || cfg.Model != "qwen3.5:4b" {
+		t.Errorf("saved %q, %v", cfg.Model, err)
+	}
+	if len(c.agent.asked) != 1 || c.agent.asked[0] != "hello" {
+		t.Errorf("asked %q", c.agent.asked)
+	}
+
+	// Enter goes on without a model, and a name with a backend sets both.
+	c = newChat(t, "", "claude-sonnet-5-5 anthropic")
+	c.agent.noModel = true
+	if out := c.run(t); !strings.Contains(out, "No model chosen") || len(c.started) != 1 || len(c.agent.asked) != 1 {
+		t.Errorf("Enter: started %d, asked %q\n%s", len(c.started), c.agent.asked, out)
+	}
+	c = newChat(t, "claude-sonnet-5-5 anthropic")
+	c.agent.noModel = true
+	c.run(t)
+	if len(c.started) != 2 || c.started[1].Model != "claude-sonnet-5-5" || c.started[1].Backend != "anthropic" {
+		t.Errorf("started %+v", c.started)
+	}
+
+	// A model that the user named is never questioned.
+	c = newChat(t, "hello")
+	c.agent.noModel = true
+	c.opts.Config.Model = "ministral3"
+	if out := c.run(t); strings.Contains(out, "no model yet") {
+		t.Errorf("asked with a model set:\n%s", out)
 	}
 }

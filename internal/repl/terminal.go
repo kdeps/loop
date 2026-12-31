@@ -141,6 +141,10 @@ func StartKdeps(findKdeps func(config.Config) (string, error)) func(*agent.Works
 			server.Stop()
 			return nil, err
 		}
+		if problem := server.ModelProblem(); problem != "" {
+			server.Stop()
+			return nil, errors.New("kdeps could not start the model " + cfg.Model + ": " + clip(problem, 400))
+		}
 		return server, nil
 	}
 }
