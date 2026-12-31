@@ -31,8 +31,10 @@ type Server struct {
 
 	base string
 	bin  string // the kdeps program, to answer an approval
-	cmd  *exec.Cmd
-	done chan struct{} // closed when kdeps has ended
+	// compacts says that the workflow of this kdeps has loop.compact.
+	compacts bool
+	cmd      *exec.Cmd
+	done     chan struct{} // closed when kdeps has ended
 
 	mu    sync.Mutex
 	lines []string // the last lines that kdeps printed
@@ -100,6 +102,22 @@ func Start(bin, workflow string, ws *agent.Workspace, cfg config.Config, port in
 	}()
 	return s, nil
 }
+
+// lacksCompact matches what a kdeps from before loop.compact says about a
+// workflow that has it: "chat.loop: Additional property compact is not allowed".
+var lacksCompact = regexp.MustCompile(`(?i)\bcompact\b[^\n]*not allowed|unknown[^\n]*\bcompact\b`)
+
+// LacksCompact says that kdeps did not start because it does not know
+// loop.compact. err is what Ready returned.
+func LacksCompact(err error) bool {
+	return err != nil && lacksCompact.MatchString(err.Error())
+}
+
+// SetCompact records that the workflow of this kdeps has loop.compact.
+func (s *Server) SetCompact(on bool) { s.compacts = on }
+
+// CanCompact says that Compact works with this kdeps.
+func (s *Server) CanCompact() bool { return s.compacts }
 
 // toolLine matches the fields that kdeps logs under "Tool call completed".
 var toolLine = regexp.MustCompile(`\btool: "([^"]+)"\s+duration_ms: (\d+)`)

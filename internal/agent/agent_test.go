@@ -257,3 +257,33 @@ func TestWriteSkills(t *testing.T) {
 		t.Errorf("skills %q in:\n%s", doc.Chat.Tools.Skills, text)
 	}
 }
+
+func TestWriteCompact(t *testing.T) {
+	ws, err := Open(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, compact := range []bool{false, true} {
+		path, err := ws.Write(Window, Options{Config: config.Default(), Port: 4242, Compact: compact})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "resources", "agent.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resource struct {
+			Chat struct {
+				Loop map[string]any
+			}
+		}
+		if err := yaml.Unmarshal(data, &resource); err != nil {
+			t.Fatal(err)
+		}
+		// An older kdeps refuses the key, so it is there only when asked for.
+		got, has := resource.Chat.Loop["compact"]
+		if has != compact || (compact && got != "{{ get('compact') }}") {
+			t.Errorf("compact %v: loop.compact is %v (%v)", compact, got, has)
+		}
+	}
+}

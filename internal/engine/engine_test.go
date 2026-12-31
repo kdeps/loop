@@ -1,6 +1,11 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -92,5 +97,46 @@ func TestExplainAddsTheLoggedCause(t *testing.T) {
 	}
 	if got := s.explain(0, Event{"done", "fine"}, "abc"); got.Text != "fine" {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestLacksCompact(t *testing.T) {
+	old := errors.New("kdeps stopped:\nError: resources/agent.yaml:20:5: chat.loop: Additional property compact is not allowed\n")
+	if !LacksCompact(old) {
+		t.Error("what a kdeps from before loop.compact says must count")
+	}
+	for _, err := range []error{nil, errors.New("kdeps stopped:\nError: no model configured"), errors.New("Additional property turns is not allowed")} {
+		if LacksCompact(err) {
+			t.Errorf("%v is not about loop.compact", err)
+		}
+	}
+}
+
+func TestCompact(t *testing.T) {
+	var body map[string]any
+	reply := `{"success":true,"data":{"message":{"content":"## Goal\nShip it.\n"}}}`
+	kdeps := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer kdeps.Close()
+	s := &Server{URL: kdeps.URL, Token: "t"}
+
+	if _, err := s.Compact(context.Background(), "one"); !errors.Is(err, ErrNoCompact) || body != nil {
+		t.Fatalf("an older kdeps must get no request: %v %v", err, body)
+	}
+	s.SetCompact(true)
+	summary, err := s.Compact(context.Background(), "one")
+	if err != nil || summary != "## Goal\nShip it." {
+		t.Fatalf("got %q, %v", summary, err)
+	}
+	if body["compact"] != true || body["session"] != "one" || body["message"] != "" {
+		t.Errorf("the request: %v", body)
+	}
+	reply = `{"success":false,"error":{"message":"Step agent failed"}}`
+	if _, err := s.Compact(context.Background(), "one"); err == nil || !strings.Contains(err.Error(), "Step agent failed") {
+		t.Errorf("a failure of kdeps must be an error, got %v", err)
 	}
 }

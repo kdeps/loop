@@ -43,6 +43,18 @@ type fakeAgent struct {
 	asks    chan engine.Approval
 	answers []string
 	release chan struct{} // when set, Ask waits for an answer first
+	// noCompact is a kdeps from before loop.compact. summary and
+	// compactErr are what Compact gives; compacted are its sessions.
+	noCompact  bool
+	summary    string
+	compactErr error
+	compacted  []string
+}
+
+func (f *fakeAgent) CanCompact() bool { return !f.noCompact }
+func (f *fakeAgent) Compact(_ context.Context, session string) (string, error) {
+	f.compacted = append(f.compacted, session)
+	return f.summary, f.compactErr
 }
 
 func (f *fakeAgent) Ask(_ context.Context, session, message string, files []string, events chan<- engine.Event) {
@@ -421,5 +433,92 @@ func TestNoSkills(t *testing.T) {
 	c := newChat(t, "/skills")
 	if out := c.run(t); !strings.Contains(out, "No skills.") || len(c.started) != 1 {
 		t.Errorf("out:\n%s\nstarted %d", out, len(c.started))
+	}
+}
+
+func TestCompact(t *testing.T) {
+	c := newChat(t, "/compact")
+	c.agent.summary = "## Goal\nShip **it**."
+	out := c.run(t)
+	if len(c.agent.compacted) != 1 || c.agent.compacted[0] != c.opts.Workspace.Session {
+		t.Errorf("compacted %q, want the current conversation", c.agent.compacted)
+	}
+	for _, want := range []string{"Ship it.", "in the place of the older turns"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if len(c.agent.asked) != 0 {
+		t.Errorf("/compact must not send a request, sent %q", c.agent.asked)
+	}
+
+	c = newChat(t, "/compact")
+	if out = c.run(t); !strings.Contains(out, "Nothing to make shorter") {
+		t.Errorf("a short conversation:\n%s", out)
+	}
+
+	c = newChat(t, "/compact", "hello")
+	c.agent.compactErr = errors.New("the model is down")
+	out = c.run(t)
+	if !strings.Contains(out, "The conversation is as it was: the model is down") || !strings.Contains(out, "You said: hello") {
+		t.Errorf("a failed summary must keep the chat:\n%s", out)
+	}
+}
+
+func TestCompactWithAnOlderKdeps(t *testing.T) {
+	c := newChat(t, "/compact", "hello")
+	c.agent.noCompact = true
+	out := c.run(t)
+	if len(c.agent.compacted) != 0 {
+		t.Errorf("loop must not ask an older kdeps to compact")
+	}
+	for _, want := range []string{"too old for /compact", "kdeps upgrade", "You said: hello"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestPlan(t *testing.T) {
+	c := newChat(t, "/plan", "/plan on", "/plan", "add a test for the parser", "go on", "/plan off", "rename the parser package", "/plan loud")
+	out := c.run(t)
+	asked := c.agent.asked
+	if len(asked) != 6 {
+		t.Fatalf("want a plan and the work, a short request, a request, and a plan and the work for /plan loud; got %d: %q", len(asked), asked)
+	}
+	if !strings.HasPrefix(asked[0], planRequest) || !strings.HasSuffix(asked[0], "add a test for the parser") || asked[1] != planCarryOut {
+		t.Errorf("the planned request: %q", asked[:2])
+	}
+	if asked[2] != "go on" || asked[3] != "rename the parser package" {
+		t.Errorf("a short request and a request with /plan off get no plan: %q", asked[2:4])
+	}
+	if !strings.HasSuffix(asked[4], "loud") || asked[5] != planCarryOut {
+		t.Errorf("/plan with a request plans that request: %q", asked[4:])
+	}
+	for _, want := range []string{"Plan: off: /plan on", "Plan: on. loop keeps it", "Plan: on: the agent writes a plan", "Plan first.", "Now the work.", "Plan: off. loop keeps it"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	if len(c.started) != 1 {
+		t.Errorf("/plan must not restart kdeps, started %d times", len(c.started))
+	}
+	if cfg, err := config.Load(c.opts.Home); err != nil || cfg.Plan {
+		t.Errorf("saved: %+v %v", cfg, err)
+	}
+	// The conversation shows the request, not the words that loop adds.
+	turns := c.opts.Workspace.Turns(c.opts.Workspace.Session)
+	if len(turns) != 6 || turns[0].Message != "add a test for the parser" || turns[1].Message != planCarryOutShown {
+		t.Errorf("kept turns: %+v", turns)
+	}
+}
+
+func TestAPlanThatFailsIsNotCarriedOut(t *testing.T) {
+	c := newChat(t, "add a test for the parser")
+	c.opts.Config.Plan = true
+	c.agent.answer = func(string) engine.Event { return engine.Event{Name: "error", Text: "the model is down"} }
+	out := c.run(t)
+	if len(c.agent.asked) != 1 || strings.Contains(out, "Now the work.") {
+		t.Errorf("asked %q:\n%s", c.agent.asked, out)
 	}
 }

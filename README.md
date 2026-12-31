@@ -75,6 +75,9 @@ The test expects a 401, and the handler returns a 403 since ...
 | `/thinking [mode]` | Shows or sets how much the model reasons: `none` to `xhigh`, or `auto`. loop keeps it |
 | `/context [size]` | Shows or sets the context of the model, such as `32k`. loop keeps it |
 | `/judges [on\|off]` | Judges review each answer before it shows. loop keeps it |
+| `/compact` | Makes the conversation shorter: a summary from the model takes the place of the older turns, and the last 3 turns stay. Needs a kdeps newer than 3.47.0 |
+| `/plan [on\|off]` | With `on`, the agent writes a plan for each request and then does the work. loop keeps it |
+| `/plan <request>` | Gets a plan for one request, then the work |
 | `/memory` | Shows what the agent remembers about this folder. `show NAME` and `search WORDS` too |
 | `/session` | Lists the conversations of this folder. Pick one by its number to continue it |
 | `/session list`, `/session load <id>` | Lists them, continues one by its id |
@@ -98,6 +101,10 @@ While the agent works, one line shows the time and the last words that the model
 loop keeps one conversation for each folder. The next `loop` in the same folder continues it, in the terminal and in the window. `loop --new` starts another one, and `loop --resume` lets you pick an earlier one.
 
 With `--mode ask` or `/permission ask`, loop asks before each call that changes something: `Run write_file path=new.txt? [y/N]`. Only `y` allows it. The window shows the same question with the buttons Allow and Refuse.
+
+A long conversation fills the context of the model. kdeps makes it shorter by itself when it does not fit any more, and `/compact` does it when you say so. An older kdeps cannot do it on request: `/compact` then says so, and the rest of loop works as before.
+
+With `/plan on`, a request of 3 words or more becomes two requests: first the agent reads and writes a numbered plan, then it does the work. You see the plan before the work starts, and Ctrl+C stops it there. The plan is an instruction to the model, not a lock: use `--mode ask` when no file may change without your yes.
 
 `loop --plain` uses the prompt of kdeps in place of this one.
 
@@ -170,6 +177,7 @@ memory: true             # keep facts about a folder for later conversations
 thinking: ""             # none, minimal, low, medium, high, xhigh or auto. Empty leaves it to kdeps
 contextLength: 0         # context of the model in tokens. 0 leaves it to kdeps
 judges: false            # judges review each answer
+plan: false              # the agent writes a plan before it works
 tools: [read_file, edit_file, write_file, list_files, search_local, bash_exec]
 skills: []               # more folders of skills, or single skill files
 instructions: |          # goes to the model with each request

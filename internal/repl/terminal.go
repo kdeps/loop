@@ -111,38 +111,54 @@ func StartKdeps(findKdeps func(config.Config) (string, error)) func(*agent.Works
 		if err != nil {
 			return nil, err
 		}
-		workflow, err := ws.Write(agent.Window, agent.Options{Config: cfg, Port: port})
-		if err != nil {
-			return nil, err
+		// A kdeps from before loop.compact refuses a workflow that has it.
+		// loop then starts kdeps again without, and /compact says so.
+		server, err := startKdeps(kdeps, ws, cfg, port, true, status)
+		if engine.LacksCompact(err) {
+			server, err = startKdeps(kdeps, ws, cfg, port, false, status)
 		}
-		server, err := engine.Start(kdeps, workflow, ws, cfg, port)
 		if err != nil {
-			return nil, err
-		}
-		// While kdeps starts, show what it prints after the first second:
-		// the first start downloads a model, which takes minutes.
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go func() {
-			tick := time.NewTicker(500 * time.Millisecond)
-			defer tick.Stop()
-			for n := 0; ; n++ {
-				select {
-				case <-ctx.Done():
-					return
-				case <-tick.C:
-					if line := server.LastLine(); n >= 2 && line != "" {
-						status(line)
-					}
-				}
-			}
-		}()
-		if err := server.Ready(ctx); err != nil {
-			server.Stop()
 			return nil, err
 		}
 		return server, nil
 	}
+}
+
+// startKdeps writes the workflow, with loop.compact or without, starts
+// kdeps on it and waits until kdeps answers.
+func startKdeps(kdeps string, ws *agent.Workspace, cfg config.Config, port int, compact bool, status func(string)) (*engine.Server, error) {
+	workflow, err := ws.Write(agent.Window, agent.Options{Config: cfg, Port: port, Compact: compact})
+	if err != nil {
+		return nil, err
+	}
+	server, err := engine.Start(kdeps, workflow, ws, cfg, port)
+	if err != nil {
+		return nil, err
+	}
+	server.SetCompact(compact)
+	// While kdeps starts, show what it prints after the first second:
+	// the first start downloads a model, which takes minutes.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for n := 0; ; n++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if line := server.LastLine(); n >= 2 && line != "" {
+					status(line)
+				}
+			}
+		}
+	}()
+	if err := server.Ready(ctx); err != nil {
+		server.Stop()
+		return nil, err
+	}
+	return server, nil
 }
 
 // KdepsModels gives the function that lists the local models that kdeps

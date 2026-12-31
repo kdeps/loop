@@ -32,6 +32,9 @@ chat:
     maxRounds: {{ .MaxRounds }}
     session: "{{ "{{ get('session') }}" }}"
     memory: {{ .Memory }}
+{{- if .Compact }}
+    compact: "{{ "{{ get('compact') }}" }}"
+{{- end }}
 {{- if .Skills }}
   tools:
     skills:
