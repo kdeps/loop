@@ -214,6 +214,12 @@ func (a *App) start(ws *agent.Workspace) {
 	a.mu.Unlock()
 
 	err = server.Ready(context.Background())
+	if problem := server.ModelProblem(); err == nil && problem != "" {
+		if len(problem) > 400 {
+			problem = problem[:400] + "..."
+		}
+		err = errors.New("kdeps could not start the model " + a.opts.Config.Model + ": " + problem)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.server != server {
@@ -297,14 +303,16 @@ func (a *App) guard(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type stateView struct {
-	Workspace string   `json:"workspace"`
-	Session   string   `json:"session"`
-	Model     string   `json:"model"`
-	Backend   string   `json:"backend,omitempty"`
-	Mode      string   `json:"mode"`
-	Version   string   `json:"version"`
-	Engine    string   `json:"engine"` // starting, ready or failed
-	Detail    string   `json:"detail,omitempty"`
+	Workspace string `json:"workspace"`
+	Session   string `json:"session"`
+	Model     string `json:"model"`
+	Backend   string `json:"backend,omitempty"`
+	Mode      string `json:"mode"`
+	Version   string `json:"version"`
+	Engine    string `json:"engine"` // starting, ready or failed
+	Detail    string `json:"detail,omitempty"`
+	// Notice is what the user should know while the agent is ready.
+	Notice    string   `json:"notice,omitempty"`
 	Busy      bool     `json:"busy"`
 	Recent    []string `json:"recent"`
 	CanBrowse bool     `json:"canBrowse"`
@@ -325,6 +333,12 @@ func (a *App) handleState(w http.ResponseWriter, _ *http.Request) {
 		view.Engine, view.Detail = "failed", "kdeps stopped. Choose the folder again to start it."
 	case a.ready:
 		view.Engine = "ready"
+		if a.opts.Config.Model == "auto" && a.server != nil && a.server.NoModel() {
+			view.Notice = "No model is set, so the answers are from PyBot, the rule-based chatbot of kdeps. It cannot read or change files.\n" +
+				"Set a model in " + config.Path(a.opts.Home) + " and start loop again, for example:\n" +
+				"model: qwen3.5:4b\n" +
+				"That is a local model that calls tools; kdeps downloads 3.9 GB the first time. Or start with: loop window --model qwen3.5:4b"
+		}
 	case a.server != nil:
 		view.Detail = a.server.LastLine()
 	}

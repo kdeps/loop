@@ -42,6 +42,8 @@ type Backend interface {
 	Question(ctx context.Context, id string) string
 	// Answer allows or refuses a waiting call.
 	Answer(ctx context.Context, id string, allow bool) error
+	// NoModel says that kdeps found no model, and answers with PyBot.
+	NoModel() bool
 	Stop()
 }
 
@@ -178,6 +180,8 @@ func Run(opts Options) error {
 	if turns := r.ws.Turns(r.ws.Session); len(turns) > 0 {
 		r.say(r.opts.Style.Dim(fmt.Sprintf("Continuing a conversation of %d turns. /new starts another, /history shows it.", len(turns))))
 	}
+
+	r.firstModel()
 
 	if opts.Resume {
 		r.pickSession()
@@ -704,6 +708,54 @@ func (r *REPL) listModels(words []string) []Model {
 		r.say(r.opts.Style.Dim(fmt.Sprintf("  and %d more: /model list WORDS narrows the list", len(found)-len(shown))))
 	}
 	return shown
+}
+
+// firstModels are the local models that loop offers when none is set.
+var firstModels = []Model{
+	{"qwen3.5:4b", "runs on this computer, calls tools, 3.9 GB download"},
+	{"ministral3", "runs on this computer, calls tools, 3.2 GB download"},
+}
+
+// firstModel asks for a model when the settings name none and kdeps has
+// none to choose: kdeps would answer with PyBot, a rule-based chatbot that
+// cannot read or change files.
+func (r *REPL) firstModel() {
+	if r.cfg.Model != "auto" || r.backend == nil || !r.backend.NoModel() {
+		return
+	}
+	r.say("")
+	r.say(r.opts.Style.Bold("loop has no model yet."))
+	r.say("Without one, kdeps answers with PyBot, a rule-based chatbot that cannot read or change files.")
+	for i, model := range firstModels {
+		r.say(fmt.Sprintf("  %d. %-12s %s", i+1, model.Name, r.opts.Style.Dim(model.About)))
+	}
+	r.say(r.opts.Style.Dim("Or type another name. A cloud model, such as claude-sonnet-5-5, needs its key in the settings of kdeps (kdeps config --edit)."))
+	number, name := r.choose("Number or name (Enter goes on without a model): ", len(firstModels))
+	if number > 0 {
+		name = firstModels[number-1].Name
+	}
+	fields := strings.Fields(name)
+	if len(fields) == 0 {
+		r.say(r.opts.Style.Dim("No model chosen. /model picks one later."))
+		return
+	}
+	next := r.cfg
+	next.Model = fields[0]
+	if len(fields) > 1 {
+		next.Backend = fields[1]
+	}
+	r.say(r.opts.Style.Dim("Starting " + next.Model + ". A local model is downloaded the first time, which takes a few minutes."))
+	if !r.restart(next) {
+		return
+	}
+	if err := config.Set(r.opts.Home, "model", next.Model); err != nil {
+		r.fail("Set for this chat, but not saved: " + err.Error())
+		return
+	}
+	if len(fields) > 1 {
+		_ = config.Set(r.opts.Home, "backend", next.Backend)
+	}
+	r.say("The model is " + next.Model + ". loop keeps it for the next start; /model changes it.")
 }
 
 func (r *REPL) setModel(name, backend string) {

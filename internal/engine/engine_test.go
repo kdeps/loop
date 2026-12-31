@@ -140,3 +140,34 @@ func TestCompact(t *testing.T) {
 		t.Errorf("a failure of kdeps must be an error, got %v", err)
 	}
 }
+
+func TestServerSeesThatKdepsHasNoModel(t *testing.T) {
+	s := &Server{}
+	s.read(strings.NewReader("Starting the workflow\n  - Starting auto (the first start downloads it)...\n"))
+	if s.NoModel() {
+		t.Error("no model before kdeps said so")
+	}
+	s.read(strings.NewReader(`  - auto did not start: model auto: llamafile "auto" not found in cache` + "\n"))
+	if !s.NoModel() {
+		t.Error("kdeps said that auto did not start")
+	}
+	s = &Server{}
+	s.read(strings.NewReader("19:21:40.781 [ WARN] this chat with loop: runs on pybot, a rule-based chatbot.\n"))
+	if !s.NoModel() {
+		t.Error("kdeps said that the chat runs on pybot")
+	}
+}
+
+func TestServerKeepsWhyTheModelDidNotStart(t *testing.T) {
+	s := &Server{}
+	s.read(strings.NewReader("  - llama3.2 did not start: model llama3.2: failed to download model\n  - other did not start: later\n"))
+	if got := s.ModelProblem(); got != "model llama3.2: failed to download model" || s.NoModel() {
+		t.Errorf("problem %q, no model %v", got, s.NoModel())
+	}
+	// No model for auto is not a problem of a named model.
+	s = &Server{}
+	s.read(strings.NewReader(`  - auto did not start: model auto: llamafile "auto" not found in cache` + "\n"))
+	if s.ModelProblem() != "" {
+		t.Errorf("problem %q", s.ModelProblem())
+	}
+}

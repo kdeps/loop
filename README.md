@@ -144,7 +144,16 @@ The page answers only on `127.0.0.1`, and only to the window that loop opened: e
 
 ## Choose the model
 
-By default loop asks kdeps to choose (`auto`): the best model of your kdeps settings, or the best one that is installed. For a local model that can call tools, start with `loop --model ministral3`: kdeps downloads it (3.2 GB) the first time.
+By default loop asks kdeps to choose (`auto`): a model of your kdeps settings, or the model of a provider whose key is set. When kdeps has none, it would answer with PyBot, a rule-based chatbot that cannot read or change files. So on the first start loop asks you for a model and keeps your answer:
+
+```text
+loop has no model yet.
+  1. qwen3.5:4b   runs on this computer, calls tools, 3.9 GB download
+  2. ministral3   runs on this computer, calls tools, 3.2 GB download
+Or type another name.
+```
+
+kdeps downloads a local model the first time. A cloud model, such as `claude-sonnet-5-5`, needs its key in the settings of kdeps (`kdeps config --edit`). `loop --model NAME` and `model:` in the settings file do the same without the question. When kdeps cannot start the model, for example because the download failed, loop says why.
 
 ```bash
 loop --model ministral3
