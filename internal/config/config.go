@@ -61,6 +61,9 @@ type Config struct {
 	ContextLength int `yaml:"contextLength"`
 	// Judges lets kdeps pick judges that review each answer before it shows.
 	Judges bool `yaml:"judges"`
+	// Plan makes the agent write a plan for each request before it does
+	// the work.
+	Plan bool `yaml:"plan"`
 	// Skills are more places with skills, next to ~/.kdeps/skills,
 	// ~/.agents/skills and the .kdeps/skills of a project: a folder of
 	// skills, or one skill file.

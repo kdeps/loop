@@ -150,6 +150,9 @@ type Options struct {
 	Config config.Config
 	// Port is the port of the API, for the Window variant.
 	Port int
+	// Compact lets a request make the conversation shorter (loop.compact).
+	// A kdeps from before that key refuses a workflow that has it.
+	Compact bool
 }
 
 type values struct {
@@ -161,7 +164,7 @@ type values struct {
 	Instructions             string
 	Thinking                 string
 	ContextLength            int
-	Judges                   bool
+	Judges, Compact          bool
 	Skills                   []string
 }
 
@@ -177,7 +180,8 @@ func (w *Workspace) Write(variant Variant, opts Options) (string, error) {
 		Streaming:    variant == Window,
 		Instructions: strings.TrimSpace(cfg.Instructions),
 		Thinking:     cfg.Thinking, ContextLength: cfg.ContextLength, Judges: cfg.Judges,
-		Skills: skills.Roots(w.Skills(cfg)),
+		Skills:  skills.Roots(w.Skills(cfg)),
+		Compact: opts.Compact,
 	}
 	system, err := render("system.txt", v)
 	if err != nil {

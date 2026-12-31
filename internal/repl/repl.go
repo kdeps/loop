@@ -29,6 +29,11 @@ type Backend interface {
 	// Ask runs one request and closes events after done or error.
 	// files are paths of pictures and documents for the model.
 	Ask(ctx context.Context, session, message string, files []string, events chan<- engine.Event)
+	// CanCompact says that Compact works: an older kdeps cannot do it.
+	CanCompact() bool
+	// Compact replaces the older turns of a conversation with a summary and
+	// gives the summary, which is empty when the conversation is too short.
+	Compact(ctx context.Context, session string) (string, error)
 	// Tools gives the tool calls that finish from now on.
 	Tools() (<-chan engine.Tool, func())
 	// Approvals gives the tool calls that start to wait for the user.
@@ -119,6 +124,8 @@ func commands() []command {
 		{"thinking", "[none|minimal|low|medium|high|xhigh|auto]", "Show or set how much the model reasons; loop keeps it", (*REPL).cmdThinking},
 		{"context", "[size|auto]", "Show or set the context of the model, such as 32k; loop keeps it", (*REPL).cmdContext},
 		{"judges", "[on|off]", "Show or set the review of each answer by judges; loop keeps it", (*REPL).cmdJudges},
+		{"compact", "", "Make the conversation shorter: a summary takes the place of its older turns", (*REPL).cmdCompact},
+		{"plan", "[on|off|request]", "The agent writes a plan before it works; loop keeps it. With a request: a plan for that request", (*REPL).cmdPlan},
 		{"memory", "[show <name>|search <words>]", "Show what the agent remembers about this folder", (*REPL).cmdMemory},
 		{"session", "", "Pick a conversation of this folder to continue", (*REPL).cmdSession},
 		{"session list", "", "List the conversations of this folder", nil},
@@ -241,14 +248,51 @@ func (r *REPL) dispatch(line string) (quit bool) {
 		}
 		// A path such as /etc/hosts in a request is not a command.
 		if strings.ContainsAny(name, "/.") {
-			r.ask(line)
+			r.request(line)
 			return false
 		}
 		r.fail(fmt.Sprintf("No command /%s.%s /help lists the commands.", name, didYouMean(name)))
 	default:
-		r.ask(line)
+		r.request(line)
 	}
 	return false
+}
+
+// request sends what the user typed: with /plan on, the agent first writes
+// a plan and then does the work.
+func (r *REPL) request(line string) {
+	if r.cfg.Plan && len(strings.Fields(line)) >= planMinWords {
+		r.planned(line)
+		return
+	}
+	r.ask(line)
+}
+
+// planMinWords is how many words a request needs to get a plan with /plan
+// on: "yes" and "go on" get none.
+const planMinWords = 3
+
+// The two requests of a planned task. The plan is a turn of the
+// conversation, so the agent has it when it does the work.
+const (
+	planRequest = "Do not do this task yet. Do not change a file, and do not run a command that changes something. " +
+		"Read what you need to know first. Then write a short numbered plan for the task: " +
+		"each step names what to do and the files it is about. Stop after the plan.\n\nThe task:\n"
+	planCarryOut = "Now carry out the plan, step by step. When you are done, say what you did for each step, " +
+		"and say which steps you did not do."
+	planCarryOutShown = "(carry out the plan)"
+)
+
+// planned asks the agent for a plan for a request, shows it, and then asks
+// the agent to carry it out. A plan that failed or that the user stopped is
+// not carried out.
+func (r *REPL) planned(line string) {
+	r.say(r.opts.Style.Dim("  Plan first. Ctrl+C stops it; /plan off turns this off."))
+	if !r.askAs(line, planRequest+line) {
+		return
+	}
+	r.say(r.opts.Style.Dim("  Now the work."))
+	r.askAs(planCarryOutShown, planCarryOut)
 }
 
 func didYouMean(name string) string {
@@ -299,12 +343,12 @@ func clip(text string, max int) string {
 func (r *REPL) ask(message string) { r.askAs(message, message) }
 
 // askAs sends a request that the conversation shows as message, and that
-// the agent reads as sent.
-func (r *REPL) askAs(message, sent string) {
+// the agent reads as sent. It says whether the agent answered.
+func (r *REPL) askAs(message, sent string) (answered bool) {
 	if r.backend == nil {
 		if err := r.start(); err != nil {
 			r.fail(err.Error())
-			return
+			return false
 		}
 	}
 	expanded, files, notes := expandRefs(sent, r.ws.Dir, pastesOf(r.ws))
@@ -365,7 +409,7 @@ func (r *REPL) askAs(message, sent string) {
 		case ev, open := <-events:
 			if !open {
 				clear()
-				return
+				return false
 			}
 			switch ev.Name {
 			case "done":
@@ -389,7 +433,7 @@ func (r *REPL) askAs(message, sent string) {
 				if r.opts.Bell && time.Since(started) >= r.opts.BellAfter {
 					fmt.Fprint(r.opts.Out, "\a")
 				}
-				return
+				return true
 			case "error":
 				clear()
 				if ctx.Err() != nil {
@@ -403,7 +447,7 @@ func (r *REPL) askAs(message, sent string) {
 					}
 				}
 				r.ws.AppendTurn(turn)
-				return
+				return false
 			case "text":
 				// A preview on the status line: kdeps holds text back that
 				// could be a tool call, so only done has the whole answer.
@@ -874,6 +918,73 @@ func (r *REPL) cmdJudges(args string) bool {
 		r.keep(next, "judges", next.Judges, "Judges: "+args+".")
 	default:
 		r.fail("Use: /judges on, or /judges off")
+	}
+	return false
+}
+
+// cmdCompact makes the conversation shorter. kdeps writes a summary of the
+// older turns and keeps the last ones.
+func (r *REPL) cmdCompact(string) bool {
+	if r.backend == nil {
+		if err := r.start(); err != nil {
+			r.fail(err.Error())
+			return false
+		}
+	}
+	if !r.backend.CanCompact() {
+		r.fail("The kdeps on this computer is too old for /compact. Install the newest kdeps, run: kdeps upgrade, and start loop again.")
+		r.say("kdeps still makes a conversation shorter by itself when it does not fit in the context of the model. /new starts a new one.")
+		return false
+	}
+	// Ctrl+C stops the summary and keeps the conversation as it is.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
+	go func() {
+		select {
+		case <-interrupt:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	r.say(r.opts.Style.Dim("  The model writes a summary of the older turns ..."))
+	summary, err := r.backend.Compact(ctx, r.ws.Session)
+	switch {
+	case ctx.Err() != nil:
+		r.say(r.opts.Style.Dim("Stopped. The conversation is as it was."))
+	case err != nil:
+		r.fail("The conversation is as it was: " + err.Error())
+	case summary == "":
+		r.say("Nothing to make shorter: the conversation has fewer than 5 turns.")
+	default:
+		fmt.Fprint(r.opts.Out, "\n"+r.opts.Style.Markdown(summary)+"\n")
+		r.say(r.opts.Style.Dim("This summary is now in the place of the older turns. The last 3 turns are as they were. /history still shows all of them."))
+	}
+	return false
+}
+
+// cmdPlan shows or sets whether the agent plans each request first, or
+// plans one request.
+func (r *REPL) cmdPlan(args string) bool {
+	switch args {
+	case "":
+		state := "off: /plan on turns it on, /plan REQUEST plans one request"
+		if r.cfg.Plan {
+			state = "on: the agent writes a plan for each request, then does the work"
+		}
+		r.say("Plan: " + state)
+	case "on", "off":
+		r.cfg.Plan = args == "on"
+		// The plan is a request of loop: kdeps needs no restart for it.
+		if err := config.Set(r.opts.Home, "plan", r.cfg.Plan); err != nil {
+			r.fail("Set for this chat, but not saved: " + err.Error())
+			return false
+		}
+		r.say("Plan: " + args + ". loop keeps it for the next start.")
+	default:
+		r.planned(args)
 	}
 	return false
 }

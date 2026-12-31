@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -20,14 +21,43 @@ type Event struct{ Name, Text string }
 // Ask sends one message to kdeps, with the paths of files to attach, and turns its answer into events. It
 // closes events after done or error.
 func (s *Server) Ask(ctx context.Context, session, message string, files []string, events chan<- Event) {
-	defer close(events)
-	fail := func(text string) { events <- Event{"error", text} }
-
 	body := map[string]any{"message": message, "session": session}
 	if len(files) > 0 {
 		// Paths of pictures and documents: kdeps gives them to the model.
 		body["files"] = files
 	}
+	s.send(ctx, body, events)
+}
+
+// Compact makes the conversation shorter: kdeps replaces its older turns
+// with a summary, and keeps the last ones. It gives the summary, which is
+// empty when the conversation is too short. No turn runs.
+func (s *Server) Compact(ctx context.Context, session string) (string, error) {
+	if !s.compacts {
+		return "", ErrNoCompact
+	}
+	events := make(chan Event, 16)
+	go s.send(ctx, map[string]any{"message": "", "session": session, "compact": true}, events)
+	var last Event
+	for ev := range events {
+		last = ev
+	}
+	if last.Name != "done" {
+		return "", errors.New(last.Text)
+	}
+	return strings.TrimSpace(last.Text), nil
+}
+
+// ErrNoCompact says that the kdeps on this computer is from before
+// loop.compact.
+var ErrNoCompact = errors.New("this kdeps cannot make a conversation shorter")
+
+// send posts one request to kdeps and turns its answer into events. It
+// closes events after done or error.
+func (s *Server) send(ctx context.Context, body map[string]any, events chan<- Event) {
+	defer close(events)
+	fail := func(text string) { events <- Event{"error", text} }
+
 	payload, _ := json.Marshal(body)
 	s.mu.Lock()
 	before := s.total
